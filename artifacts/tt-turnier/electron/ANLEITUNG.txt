@@ -50,9 +50,9 @@ ZIP-VERSION AKTUALISIEREN
    App-Ordners. Die App prüft Prüfsumme, Dateiinhalte und Version, entpackt in
    einen eigenen Versionsordner und startet die neue Version. Der bisherige
    App-Ordner bleibt unverändert und kann weiterhin gestartet werden.
-4. Prüfe in der neuen Version, ob deine Turnierdaten vorhanden sind und alles
-   funktioniert. Erst danach kannst du den alten App-Ordner löschen. Die Daten
-   bleiben unabhängig von beiden App-Ordnern im Windows-Benutzerprofil gespeichert.
+4. Prüfe in der neuen Version, ob deine Turnierdaten vorhanden sind.
+   Erst wenn alles funktioniert, kannst du den alten App-Ordner löschen.
+   Die Daten bleiben unabhängig von beiden App-Ordnern im Windows-Benutzerprofil gespeichert.
 
 Wird das Entpacken unterbrochen, die ZIP-Prüfung abgelehnt oder startet die
 neue Version nicht, bleibt die bisherige App verfügbar. Lösche nur den neu

@@ -949,6 +949,11 @@ test('Settings retries Windows update checks and displays each fresh result', as
     ['launch', 'Starte die geprüfte Version …'],
   ]) {
     await cdp.evaluate(`window.__portableUpdateProgressCallback(${JSON.stringify({ stage, message })})`);
+    await waitFor(
+      () => cdp.evaluate(`document.querySelector('[data-testid="status-portable-update-progress"]')
+        ?.textContent === ${JSON.stringify(message)}`),
+      `the portable update ${stage} progress`,
+    );
     assert.equal(
       await cdp.evaluate(`document.querySelector('[data-testid="status-portable-update-progress"]')?.textContent`),
       message,

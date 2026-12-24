@@ -82,7 +82,7 @@ function Invoke-ScheduledCertificateWorkflowCheck {
     $output = [System.IO.File]::ReadAllText($outputPath)
     Assert-True $failed "The scheduled certificate step did not fail for invalid configured PFX data."
     Assert-True (
-      $output -match "(?m)^signing-configured=true$"
+      $output -match "(?m)^signing-configured=true\r?$"
     ) "The scheduled certificate step did not mark the supplied credentials as configured."
     if ([string]::IsNullOrWhiteSpace($ExpectedFailureReason)) {
       Assert-True (
@@ -90,7 +90,7 @@ function Invoke-ScheduledCertificateWorkflowCheck {
       ) "The scheduled certificate step exposed an unclassified parser failure as an alert reason. Safe step outputs: $output"
     } else {
       Assert-True (
-        $output -match "(?m)^failure-reason=$([regex]::Escape($ExpectedFailureReason))$"
+        $output -match "(?m)^failure-reason=$([regex]::Escape($ExpectedFailureReason))\r?$"
       ) "The scheduled certificate step did not write the expected '$ExpectedFailureReason' failure reason. Safe step outputs: $output"
     }
     Assert-NoSecretOutput -Output $output -CertificateBase64 $CertificateBase64 -Password $Password
@@ -115,7 +115,7 @@ function Assert-ScheduledFailureAlert {
 
   $reasonMatch = [regex]::Match(
     $ScheduledOutput,
-    "(?m)^failure-reason=(?<reason>[^\r\n]+)$"
+    "(?m)^failure-reason=(?<reason>[^\r\n]+)\r?$"
   )
   if ([string]::IsNullOrWhiteSpace($ExpectedFailureReason)) {
     Assert-True (
