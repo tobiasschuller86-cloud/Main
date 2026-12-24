@@ -259,8 +259,14 @@ try {
   $env:TT_TURNIER_SIGNED_UPDATE_ROOT = $zipUpdateTestDirectory
   $env:TT_TURNIER_SIGNED_UPDATE_EXECUTABLE_HASH = $signedZipAppHash
   Write-Host "Applying the signed ZIP to a test installation and rejecting a tampered copy."
-  node --test --test-name-pattern "applies a signed update ZIP" `
-    (Join-Path $workspaceRoot "artifacts/tt-turnier/electron/windows-zip-update.test.cjs")
+  # The packaged app reads app.asar through Electron; plain Node.js cannot.
+  $env:ELECTRON_RUN_AS_NODE = "1"
+  try {
+    pnpm --filter "@workspace/tt-turnier" exec electron --test --test-name-pattern "signed.update.ZIP" `
+      (Join-Path $workspaceRoot "artifacts/tt-turnier/electron/windows-zip-update.test.cjs")
+  } finally {
+    Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+  }
   if ($LASTEXITCODE -ne 0) {
     throw "The signed Windows ZIP update integration test failed with exit code $LASTEXITCODE."
   }
