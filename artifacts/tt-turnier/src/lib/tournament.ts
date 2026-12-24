@@ -77,6 +77,17 @@ export type Match = {
   isThirdPlace?: boolean;
 };
 
+export function abortMatch(match: Match): Match {
+  if (match.status !== 'in_progress' || match.isBye) return match;
+  return {
+    ...match,
+    status: 'pending',
+    sets: [],
+    winnerSide: null,
+    tableNumber: null,
+  };
+}
+
 export function matchResultIsConsistent(match: Match): boolean {
   if (match.isBye || match.side2 === null) {
     return match.isBye === true
@@ -97,6 +108,50 @@ export function matchResultIsConsistent(match: Match): boolean {
   return resolution.ok && resolution.winnerSide === match.winnerSide;
 }
 
+export type PlayerScheduleConflict = {
+  playerId: string;
+  stage: Match['stage'];
+  round: number;
+  matchIds: string[];
+};
+
+export function findPlayerScheduleConflict(matches: Match[]): PlayerScheduleConflict | undefined {
+  const appearancesByRound = new Map<string, {
+    stage: Match['stage'];
+    round: number;
+    players: Map<string, { count: number; matchIds: string[] }>;
+  }>();
+  matches.forEach((match) => {
+    const key = `${match.stage}:${match.round}`;
+    const round = appearancesByRound.get(key) ?? {
+      stage: match.stage,
+      round: match.round,
+      players: new Map<string, { count: number; matchIds: string[] }>(),
+    };
+    [...match.side1, ...(match.side2 ?? [])].forEach((playerId) => {
+      const appearance = round.players.get(playerId) ?? { count: 0, matchIds: [] };
+      appearance.count += 1;
+      if (!appearance.matchIds.includes(match.id)) appearance.matchIds.push(match.id);
+      round.players.set(playerId, appearance);
+    });
+    appearancesByRound.set(key, round);
+  });
+
+  for (const round of appearancesByRound.values()) {
+    for (const [playerId, appearance] of round.players) {
+      if (appearance.count > 1) {
+        return {
+          playerId,
+          stage: round.stage,
+          round: round.round,
+          matchIds: appearance.matchIds,
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
 export type Tournament = {
   name: string;
   date: string;
@@ -113,11 +168,79 @@ export type Tournament = {
   legacyParticipantNames?: string[];
 };
 
+export function reapplySelectedLocalMatchChanges(
+  base: Tournament,
+  local: Tournament,
+  latest: Tournament,
+  selectedMatchIds: string[],
+): Tournament {
+  const selected = new Set(selectedMatchIds);
+  const baseById = new Map(base.matches.map((match) => [match.id, match]));
+  const localById = new Map(local.matches.map((match) => [match.id, match]));
+  const latestById = new Map(latest.matches.map((match) => [match.id, match]));
+  const mergedMatches = [...latest.matches];
+
+  for (const matchId of selected) {
+    const baseMatch = baseById.get(matchId);
+    const localMatch = localById.get(matchId);
+    const latestIndex = mergedMatches.findIndex((match) => match.id === matchId);
+
+    if (!localMatch) {
+      if (baseMatch && latestIndex >= 0) mergedMatches.splice(latestIndex, 1);
+      continue;
+    }
+
+    if (!baseMatch) {
+      if (!latestById.has(matchId)) mergedMatches.push(localMatch);
+      continue;
+    }
+
+    if (latestIndex < 0) {
+      mergedMatches.push(localMatch);
+      continue;
+    }
+
+    const latestMatch = mergedMatches[latestIndex];
+    const mergedMatch = { ...latestMatch } as Match;
+    for (const key of Object.keys(localMatch) as (keyof Match)[]) {
+      if (JSON.stringify(localMatch[key]) !== JSON.stringify(baseMatch[key])) {
+        (mergedMatch as unknown as Record<keyof Match, unknown>)[key] = localMatch[key];
+      }
+    }
+    mergedMatches[latestIndex] = mergedMatch;
+  }
+
+  return { ...latest, matches: mergedMatches };
+}
+
 export type TournamentWorkspaceSummary = { id: string; name: string };
 export type TournamentWorkspaceIndex = {
   activeId: string;
   workspaces: TournamentWorkspaceSummary[];
 };
+
+export type TournamentWorkspaceStorageRecord = { id: string; key: string; raw: string };
+
+export function listTournamentWorkspaceStorageRecords(
+  storage: Pick<Storage, 'length' | 'key' | 'getItem'>,
+  keyPrefix: string,
+): TournamentWorkspaceStorageRecord[] {
+  const records: TournamentWorkspaceStorageRecord[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (!key?.startsWith(keyPrefix)) continue;
+    let id: string;
+    try {
+      id = decodeURIComponent(key.slice(keyPrefix.length));
+    } catch {
+      continue;
+    }
+    if (!id) continue;
+    const raw = storage.getItem(key);
+    if (raw !== null) records.push({ id, key, raw });
+  }
+  return records;
+}
 
 export function parseTournamentWorkspaceIndex(raw: string): TournamentWorkspaceIndex | null {
   let input: unknown;
@@ -167,6 +290,20 @@ export function upsertTournamentWorkspace(
   };
 }
 
+export function removeTournamentWorkspace(
+  index: TournamentWorkspaceIndex,
+  id: string,
+): TournamentWorkspaceIndex | null {
+  if (!index.workspaces.some((workspace) => workspace.id === id)) return index;
+  const workspaces = index.workspaces.filter((workspace) => workspace.id !== id);
+  if (workspaces.length === 0) return null;
+
+  return {
+    activeId: index.activeId === id ? workspaces[0].id : index.activeId,
+    workspaces,
+  };
+}
+
 export type Standing = {
   player: Player;
   wins: number;
@@ -203,6 +340,68 @@ export const blankTournament = (date: string): Tournament => ({
   matches: [],
   qualifiedIds: [],
 });
+
+export function duplicateTournament(
+  source: Tournament,
+  options: {
+    name: string;
+    date: string;
+    copyParticipants: boolean;
+    copySettings: boolean;
+  },
+  createId: IdFactory,
+): Tournament {
+  const groupIds = new Map<string, string>();
+  const copiedGroups = options.copyParticipants
+    ? source.groups.map((group) => {
+      const id = createId();
+      groupIds.set(group.id, id);
+      return { ...group, id };
+    })
+    : [];
+  const copiedPlayers = options.copyParticipants
+    ? source.players.map((player) => {
+      const id = createId();
+      if (player.groupId && !groupIds.has(player.groupId)) groupIds.set(player.groupId, createId());
+      return { ...player, id, groupId: groupIds.get(player.groupId) ?? player.groupId };
+    })
+    : [];
+  const playerIds = new Map(
+    options.copyParticipants
+      ? source.players.map((player, index) => [player.id, copiedPlayers[index].id] as const)
+      : [],
+  );
+  const copiedPairs = options.copyParticipants
+    ? source.pairs.map((pair) => {
+      if (pair.groupId && !groupIds.has(pair.groupId)) groupIds.set(pair.groupId, createId());
+      return {
+        ...pair,
+        id: createId(),
+        menPlayerId: playerIds.get(pair.menPlayerId) ?? pair.menPlayerId,
+        womenPlayerId: playerIds.get(pair.womenPlayerId) ?? pair.womenPlayerId,
+        groupId: groupIds.get(pair.groupId) ?? pair.groupId,
+      };
+    })
+    : [];
+  const base = blankTournament(options.copySettings ? source.date : options.date);
+
+  return {
+    ...base,
+    name: options.name,
+    ...(options.copySettings ? {
+      venue: source.venue,
+      tableCount: source.tableCount,
+      groupRounds: source.groupRounds,
+      qualifiersPerGroup: source.qualifiersPerGroup,
+    } : {}),
+    players: copiedPlayers,
+    pairs: copiedPairs,
+    groups: copiedGroups,
+    legacyParticipantNames: options.copyParticipants && source.legacyParticipantNames
+      ? [...source.legacyParticipantNames]
+      : undefined,
+  };
+}
 
 export const playerById = (tournament: Tournament, id: string | null | undefined) =>
   tournament.players.find((player) => player.id === id);
@@ -243,6 +442,22 @@ export function findMissingPairPlayers(
     .map(([playerId, pairIds]) => ({ playerId, pairIds: [...pairIds] }));
 }
 
+export type MissingPairPlayerReference = {
+  playerId: string;
+  pairId: string;
+  category: Category;
+};
+
+export function findMissingPairPlayerReferences(
+  tournament: Pick<Tournament, 'players' | 'pairs'>,
+): MissingPairPlayerReference[] {
+  const registeredPlayerIds = new Set(tournament.players.map((player) => player.id));
+  return tournament.pairs.flatMap((pair) => ([
+    { playerId: pair.menPlayerId, pairId: pair.id, category: 'men' as const },
+    { playerId: pair.womenPlayerId, pairId: pair.id, category: 'women' as const },
+  ]).filter(({ playerId }) => !registeredPlayerIds.has(playerId)));
+}
+
 function normalizedPlayerName(name: string): string {
   return name.normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
@@ -270,6 +485,23 @@ function editDistance(first: string, second: string): number {
   return previous[second.length];
 }
 
+function isAdjacentTransposition(first: string, second: string): boolean {
+  if (first.length !== second.length) return false;
+  let transpositionIndex = -1;
+  for (let index = 0; index < first.length; index += 1) {
+    if (first[index] === second[index]) continue;
+    if (
+      transpositionIndex >= 0
+      || index + 1 >= first.length
+      || first[index] !== second[index + 1]
+      || first[index + 1] !== second[index]
+    ) return false;
+    transpositionIndex = index;
+    index += 1;
+  }
+  return transpositionIndex >= 0;
+}
+
 export function findLikelyPlayerNameMatches(name: string, otherNames: string[]): string[] {
   const normalizedName = normalizedPlayerName(name);
   if (normalizedName.length < 4) return [];
@@ -279,8 +511,23 @@ export function findLikelyPlayerNameMatches(name: string, otherNames: string[]):
     return normalizedOther !== normalizedName
       && normalizedOther.length >= 4
       && Math.abs(normalizedOther.length - normalizedName.length) <= allowedDistance
-      && editDistance(normalizedName, normalizedOther) <= allowedDistance;
+      && (
+        isAdjacentTransposition(normalizedName, normalizedOther)
+        || editDistance(normalizedName, normalizedOther) <= allowedDistance
+      );
   }))];
+}
+
+export function findPlayerNameSuggestions(
+  names: string[],
+  otherNames: string[],
+): { name: string; matches: string[] }[] {
+  return names.flatMap((name) => {
+    const trimmedName = name.trim();
+    if (!trimmedName) return [];
+    const matches = findLikelyPlayerNameMatches(trimmedName, otherNames);
+    return matches.length ? [{ name: trimmedName, matches }] : [];
+  });
 }
 
 export function updateRegisteredPair(
@@ -302,6 +549,10 @@ export function updateRegisteredPair(
     men: pair.menPlayerId,
     women: pair.womenPlayerId,
   };
+  const namesUnchanged = (
+    tournament.players.find((player) => player.id === pair.menPlayerId)?.name === names.men.trim()
+    && tournament.players.find((player) => player.id === pair.womenPlayerId)?.name === names.women.trim()
+  );
   const replacementPlayers: Player[] = [];
   const players = tournament.players.map((player) => {
     const slot = player.id === pair.menPlayerId
@@ -316,10 +567,10 @@ export function updateRegisteredPair(
       if (player.name === name) return player;
       const id = createId();
       updatedPlayerIds[slot] = id;
-      replacementPlayers.push({ ...player, id, name, club });
+      replacementPlayers.push({ ...player, id, name, club, groupId: namesUnchanged ? player.groupId : '' });
       return player;
     }
-    return { ...player, name, club };
+    return { ...player, name, club, groupId: namesUnchanged ? player.groupId : '' };
   });
   for (const slot of ['men', 'women'] as const) {
     if (
@@ -342,10 +593,36 @@ export function updateRegisteredPair(
       ...candidate,
       menPlayerId: updatedPlayerIds.men,
       womenPlayerId: updatedPlayerIds.women,
-      groupId: '',
+      groupId: namesUnchanged ? candidate.groupId : '',
     };
   });
   return { players: [...players, ...replacementPlayers], pairs };
+}
+
+export function restoreMissingPairPlayer(
+  tournament: Pick<Tournament, 'players' | 'pairs'>,
+  pairId: string,
+  category: Category,
+  name: string,
+): Pick<Tournament, 'players' | 'pairs'> {
+  const pair = tournament.pairs.find((candidate) => candidate.id === pairId);
+  const playerId = category === 'men' ? pair?.menPlayerId : pair?.womenPlayerId;
+  if (!pair || !playerId || tournament.players.some((player) => player.id === playerId)) {
+    return { players: tournament.players, pairs: tournament.pairs };
+  }
+  const trimmedName = name.trim();
+  if (!trimmedName) return { players: tournament.players, pairs: tournament.pairs };
+
+  const partnerId = category === 'men' ? pair.womenPlayerId : pair.menPlayerId;
+  const club = tournament.players.find((player) => player.id === partnerId)?.club;
+  const player: Player = {
+    id: playerId,
+    name: trimmedName,
+    club,
+    category,
+    groupId: pair.groupId,
+  };
+  return { players: [...tournament.players, player], pairs: tournament.pairs };
 }
 
 export function removePairAndOrphanedPlayers(
@@ -364,8 +641,17 @@ export function removePairAndOrphanedPlayers(
   return { players, pairs };
 }
 
+export function mixedSideInDisplayOrder(tournament: Tournament, side: MatchSide | null): MatchSide | null {
+  if (!side) return null;
+  return [...side].sort((leftId, rightId) => {
+    const leftIsWoman = playerById(tournament, leftId)?.category === 'women';
+    const rightIsWoman = playerById(tournament, rightId)?.category === 'women';
+    return Number(rightIsWoman) - Number(leftIsWoman);
+  }) as MatchSide;
+}
+
 export const teamLabel = (tournament: Tournament, side: MatchSide | null) =>
-  side?.map((id) => playerById(tournament, id)?.name ?? 'Offen').join(' + ') ?? 'Freilos';
+  mixedSideInDisplayOrder(tournament, side)?.map((id) => playerById(tournament, id)?.name ?? 'Offen').join(' + ') ?? 'Freilos';
 
 export function currentRoundNumber(tournament: Tournament, stage: Match['stage']): number {
   const matches = tournament.matches.filter((match) => match.stage === stage && !match.isBye);
@@ -375,6 +661,14 @@ export function currentRoundNumber(tournament: Tournament, stage: Match['stage']
   return unfinishedRounds.length
     ? Math.min(...unfinishedRounds)
     : Math.max(0, ...matches.map((match) => match.round));
+}
+
+export function matchesForCurrentRound(tournament: Tournament, stage: Match['stage']): Match[] {
+  const round = currentRoundNumber(tournament, stage);
+  if (round === 0) return [];
+  return tournament.matches
+    .filter((match) => match.stage === stage && match.round === round && !match.isBye)
+    .sort((a, b) => (a.tableNumber ?? Number.MAX_SAFE_INTEGER) - (b.tableNumber ?? Number.MAX_SAFE_INTEGER));
 }
 
 const shuffled = <T,>(items: T[]) => {
@@ -583,7 +877,7 @@ function matchesForTeams(
       groupId,
       team1,
       team2,
-      (index % Math.max(1, tableCount)) + 1,
+      null,
     ));
   schedule.byeTeams.forEach((team) => matches.push(createMatch(createId(), stage, round, groupId, team, null, null)));
   return matches;
@@ -637,13 +931,7 @@ export function createGroupSchedule(
       matches.push(...roundMatches);
     }
   });
-  const assignedTables = new Map<number, number>();
-  return matches.map((match) => {
-    if (match.isBye) return match;
-    const used = assignedTables.get(match.round) ?? 0;
-    assignedTables.set(match.round, used + 1);
-    return { ...match, tableNumber: (used % Math.max(1, tournament.tableCount)) + 1 };
-  });
+  return matches;
 }
 
 export function createSampleGroupPhase(date: string, createId: IdFactory): Tournament {
@@ -747,42 +1035,7 @@ export function resizeGroupSchedule(
     });
   }
 
-  const tableNumbersByRound = new Map<number, number>();
-  retainedMatches
-    .filter((match) => match.stage === 'group' && !match.isBye)
-    .forEach((match) => tableNumbersByRound.set(match.round, (tableNumbersByRound.get(match.round) ?? 0) + 1));
-  const scheduledMatches = addedMatches.map((match) => {
-    if (match.isBye) return match;
-    const usedTables = tableNumbersByRound.get(match.round) ?? 0;
-    tableNumbersByRound.set(match.round, usedTables + 1);
-    return { ...match, tableNumber: (usedTables % Math.max(1, tournament.tableCount)) + 1 };
-  });
-
-  return { groupRounds, matches: [...retainedMatches, ...scheduledMatches], protectedRound };
-}
-
-export function reassignPendingGroupTables(matches: Match[], tableCount: number): Match[] {
-  const availableTables = Math.max(1, Math.floor(tableCount) || 1);
-  const occupiedByRound = new Map<number, Set<number>>();
-  const nextTableByRound = new Map<number, number>();
-
-  matches.forEach((match) => {
-    if (match.stage !== 'group' || match.isBye || match.status !== 'in_progress' || !match.tableNumber) return;
-    const occupied = occupiedByRound.get(match.round) ?? new Set<number>();
-    occupied.add(match.tableNumber);
-    occupiedByRound.set(match.round, occupied);
-  });
-
-  return matches.map((match) => {
-    if (match.stage !== 'group' || match.isBye || match.status !== 'pending') return match;
-    const occupied = occupiedByRound.get(match.round) ?? new Set<number>();
-    let tableNumber = nextTableByRound.get(match.round) ?? 1;
-    for (let attempt = 0; attempt < availableTables && occupied.has(tableNumber); attempt += 1) {
-      tableNumber = (tableNumber % availableTables) + 1;
-    }
-    nextTableByRound.set(match.round, (tableNumber % availableTables) + 1);
-    return { ...match, tableNumber };
-  });
+  return { groupRounds, matches: [...retainedMatches, ...addedMatches], protectedRound };
 }
 
 export function standingsFor(tournament: Tournament, groupId: string): Standing[] {

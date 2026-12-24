@@ -30,7 +30,7 @@ function verifyChecksumText(checksumText, fileName, actualHash) {
   );
 }
 
-async function verifyZipChecksum(zipPath) {
+async function readVerifiedZip(zipPath) {
   const checksumPath = `${zipPath}.sha256`;
   let checksumText;
   try {
@@ -39,7 +39,12 @@ async function verifyZipChecksum(zipPath) {
     throw new Error('Die ausgewählte Windows-ZIP konnte nicht gelesen werden.');
   }
   try {
-    checksumText = await fs.readFile(checksumPath, 'utf8');
+    const checksumBytes = await fs.readFile(checksumPath);
+    try {
+      checksumText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(checksumBytes);
+    } catch {
+      checksumText = null;
+    }
   } catch {
     throw new Error('Die passende .sha256-Datei fehlt. Lege ZIP und Prüfsumme in denselben Ordner.');
   }
@@ -54,67 +59,23 @@ async function verifyZipChecksum(zipPath) {
   if (!verifyChecksumText(checksumText, fileName, actualHash)) {
     throw new Error('Die ZIP-Prüfsumme fehlt, ist ungültig oder passt nicht zur ausgewählten ZIP-Datei.');
   }
-  return getZipReleaseVersion(fileName);
+  return { version: getZipReleaseVersion(fileName), hash: actualHash };
 }
 
-function pathsOverlap(firstPath, secondPath) {
-  const first = path.resolve(firstPath).toLowerCase();
-  const second = path.resolve(secondPath).toLowerCase();
-  const isWithin = (parent, child) => {
-    const relative = path.relative(parent, child);
-    return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
-  };
-  return isWithin(first, second) || isWithin(second, first);
+async function verifyZipChecksum(zipPath) {
+  return (await readVerifiedZip(zipPath)).version;
 }
 
-async function extractWindowsZip(zipPath, destinationPath) {
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    'Add-Type -AssemblyName System.IO.Compression',
-    'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-    '$archive = [System.IO.Compression.ZipFile]::OpenRead($env:TT_TURNIER_UPDATE_ZIP)',
-    'try {',
-    '  $root = [IO.Path]::GetFullPath($env:TT_TURNIER_UPDATE_DESTINATION).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar',
-    '  foreach ($entry in $archive.Entries) {',
-    "    $relative = $entry.FullName.Replace('/', '\\')",
-    '    if ([IO.Path]::IsPathRooted($relative) -or $relative -match "(^|\\\\)\\.\\.(\\\\|$)") { throw "The ZIP contains an unsafe path." }',
-    '    if (($entry.ExternalAttributes -band 0xF000) -eq 0xA000) { throw "The ZIP contains a symbolic link." }',
-    '    $target = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $relative))',
-    '    if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "The ZIP contains an unsafe path." }',
-    '  }',
-    '} finally { $archive.Dispose() }',
-    'Expand-Archive -LiteralPath $env:TT_TURNIER_UPDATE_ZIP -DestinationPath $env:TT_TURNIER_UPDATE_DESTINATION',
-  ].join('\n');
-  await execFileAsync('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-Command',
-    script,
-  ], {
-    windowsHide: true,
-    timeout: 120000,
-    maxBuffer: 2 * 1024 * 1024,
-    env: {
-      ...process.env,
-      TT_TURNIER_UPDATE_ZIP: zipPath,
-      TT_TURNIER_UPDATE_DESTINATION: destinationPath,
-    },
-  });
-}
-
-async function stageAndLaunchWindowsZipUpdate({
+async function previewWindowsZipUpdate({
   zipPath,
   parentDirectory,
   currentVersion,
   currentExecutable,
-  openPath,
   platform = process.platform,
-  extractZip = extractWindowsZip,
 }) {
   if (platform !== 'win32') return { status: 'unsupported' };
-  const latestVersion = await verifyZipChecksum(zipPath);
+  const verifiedZip = await readVerifiedZip(zipPath);
+  const latestVersion = verifiedZip.version;
   if (!latestVersion) {
     throw new Error('Der Dateiname gehört nicht zu einer unterstützten Tischtennis-Turnier-Windows-ZIP.');
   }
@@ -134,13 +95,120 @@ async function stageAndLaunchWindowsZipUpdate({
     if (error.code !== 'ENOENT') throw error;
   }
 
+  return {
+    status: 'ready',
+    version: latestVersion,
+    folder: destinationPath,
+    hash: verifiedZip.hash,
+  };
+}
+
+function pathsOverlap(firstPath, secondPath) {
+  const first = path.resolve(firstPath).toLowerCase();
+  const second = path.resolve(secondPath).toLowerCase();
+  const isWithin = (parent, child) => {
+    const relative = path.relative(parent, child);
+    return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+  };
+  return isWithin(first, second) || isWithin(second, first);
+}
+
+async function extractWindowsZip(zipPath, destinationPath, expectedHash) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.IO.Compression',
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+    '$bytes = [IO.File]::ReadAllBytes($env:TT_TURNIER_UPDATE_ZIP)',
+    '$hasher = [Security.Cryptography.SHA256]::Create()',
+    'try {',
+    '  $actualHash = [BitConverter]::ToString($hasher.ComputeHash($bytes)).Replace("-", "").ToLowerInvariant()',
+    '  if ($actualHash -cne $env:TT_TURNIER_UPDATE_EXPECTED_HASH) { throw "The ZIP changed after checksum verification." }',
+    '  $stream = [System.IO.MemoryStream]::new($bytes, $false)',
+    '  $archive = [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compression.ZipArchiveMode]::Read)',
+    '  try {',
+    '    $root = [IO.Path]::GetFullPath($env:TT_TURNIER_UPDATE_DESTINATION).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar',
+    '  foreach ($entry in $archive.Entries) {',
+    "    $relative = $entry.FullName.Replace('/', '\\')",
+    '    if ([IO.Path]::IsPathRooted($relative) -or $relative -match "(^|\\\\)\\.\\.(\\\\|$)") { throw "The ZIP contains an unsafe path." }',
+    '    if (($entry.ExternalAttributes -band 0xF000) -eq 0xA000) { throw "The ZIP contains a symbolic link." }',
+    '    $target = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $relative))',
+    '    if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "The ZIP contains an unsafe path." }',
+    '  }',
+    '    [IO.Directory]::CreateDirectory($env:TT_TURNIER_UPDATE_DESTINATION) | Out-Null',
+    '    foreach ($entry in $archive.Entries) {',
+    "      $relative = $entry.FullName.Replace('/', '\\')",
+    '      $target = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $relative))',
+    "      if ($entry.FullName.EndsWith('/') -or $entry.FullName.EndsWith('\\')) {",
+    '        [IO.Directory]::CreateDirectory($target) | Out-Null',
+    '        continue',
+    '      }',
+    '      [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null',
+    '      $inputStream = $entry.Open()',
+    '      $outputStream = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)',
+    '      try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose(); $inputStream.Dispose() }',
+    '    }',
+    '  } finally { $archive.Dispose(); $stream.Dispose() }',
+    '} finally { $hasher.Dispose() }',
+  ].join('\n');
+  await execFileAsync('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-Command',
+    script,
+  ], {
+    windowsHide: true,
+    timeout: 120000,
+    maxBuffer: 2 * 1024 * 1024,
+    env: {
+      ...process.env,
+      TT_TURNIER_UPDATE_ZIP: zipPath,
+      TT_TURNIER_UPDATE_DESTINATION: destinationPath,
+      TT_TURNIER_UPDATE_EXPECTED_HASH: expectedHash,
+    },
+  });
+}
+
+async function stageAndLaunchWindowsZipUpdate({
+  zipPath,
+  parentDirectory,
+  currentVersion,
+  currentExecutable,
+  openPath,
+  platform = process.platform,
+  extractZip = extractWindowsZip,
+  expectedPreviewHash,
+  onProgress = () => {},
+}) {
+  if (platform !== 'win32') return { status: 'unsupported' };
+  onProgress('checksum', 'Prüfe die ZIP-Prüfsumme erneut …');
+  const preview = await previewWindowsZipUpdate({
+    zipPath,
+    parentDirectory,
+    currentVersion,
+    currentExecutable,
+    platform,
+  });
+  if (preview.status !== 'ready') return preview;
+  const latestVersion = preview.version;
+  if (expectedPreviewHash && preview.hash !== expectedPreviewHash) {
+    throw new Error('Die ZIP-Datei wurde nach der Vorschau geändert. Die bisherige App bleibt unverändert.');
+  }
+  onProgress('checksum', 'Die ZIP-Prüfsumme stimmt. Version und Zielordner sind geprüft.');
+  const appDirectory = path.dirname(currentExecutable);
+  const destinationPath = preview.folder;
+
   const stagingPath = await fs.mkdtemp(path.join(parentDirectory, `.tt-turnier-update-${latestVersion}-`));
+  const extractionPath = path.join(stagingPath, 'extracted');
   try {
+    onProgress('extraction', 'Entpacke die ZIP in einen temporären Ordner …');
     try {
-      await extractZip(zipPath, stagingPath);
+      await extractZip(zipPath, extractionPath, preview.hash);
     } catch {
       throw new Error('Die ZIP konnte nicht sicher und vollständig entpackt werden. Die bisherige App bleibt unverändert.');
     }
+    onProgress('validation', 'Prüfe App-Dateien und Versionsnummer …');
     const executablePaths = [];
     async function findExecutables(directory) {
       for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
@@ -149,7 +217,7 @@ async function stageAndLaunchWindowsZipUpdate({
         else if (entry.isFile() && entry.name === 'Tischtennis-Turnier.exe') executablePaths.push(entryPath);
       }
     }
-    await findExecutables(stagingPath);
+    await findExecutables(extractionPath);
     if (executablePaths.length !== 1) {
       throw new Error('Die ZIP muss genau eine Tischtennis-Turnier.exe enthalten. Die bisherige App bleibt unverändert.');
     }
@@ -166,19 +234,26 @@ async function stageAndLaunchWindowsZipUpdate({
       throw new Error(`Die ZIP nennt Version ${latestVersion}, enthält aber App-Version ${packagedApplication.version ?? 'unbekannt'}.`);
     }
 
-    await fs.rename(stagingPath, destinationPath);
-    const relativeExecutablePath = path.relative(stagingPath, executablePath);
+    const relativeExecutablePath = path.relative(extractionPath, executablePath);
+    await fs.rename(extractionPath, destinationPath);
     const stagedExecutable = path.join(destinationPath, relativeExecutablePath);
-    const launchError = await openPath(stagedExecutable);
+    onProgress('launch', 'Starte die geprüfte Version …');
+    let launchError;
+    try {
+      launchError = await openPath(stagedExecutable);
+    } catch (error) {
+      launchError = error instanceof Error ? error.message : 'Windows konnte die neue Version nicht starten.';
+    }
     if (launchError) {
       return {
         status: 'launch-failed',
         version: latestVersion,
         folder: destinationPath,
+        recoveryFolder: appDirectory,
         message: launchError,
       };
     }
-    return { status: 'started', version: latestVersion, folder: destinationPath };
+    return { status: 'started', version: latestVersion, folder: destinationPath, recoveryFolder: appDirectory };
   } finally {
     await fs.rm(stagingPath, { recursive: true, force: true });
   }
@@ -188,6 +263,7 @@ module.exports = {
   extractWindowsZip,
   getZipReleaseVersion,
   pathsOverlap,
+  previewWindowsZipUpdate,
   stageAndLaunchWindowsZipUpdate,
   verifyChecksumText,
   verifyZipChecksum,

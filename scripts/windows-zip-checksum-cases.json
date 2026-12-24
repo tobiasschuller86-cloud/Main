@@ -1,0 +1,86 @@
+[
+  {
+    "name": "lowercase hash with LF",
+    "contents": "{{HASH}}  {{FILENAME}}\n",
+    "valid": true
+  },
+  {
+    "name": "uppercase hash with LF",
+    "contents": "{{UPPER_HASH}}  {{FILENAME}}\n",
+    "valid": true
+  },
+  {
+    "name": "lowercase hash with CRLF",
+    "contents": "{{HASH}}  {{FILENAME}}\r\n",
+    "valid": true
+  },
+  {
+    "name": "no final line ending",
+    "contents": "{{HASH}}  {{FILENAME}}",
+    "valid": true
+  },
+  {
+    "name": "invalid checksum text",
+    "contents": "not-a-checksum\n",
+    "valid": false
+  },
+  {
+    "name": "UTF-8 byte-order mark",
+    "contents": "\uFEFF{{HASH}}  {{FILENAME}}\n",
+    "valid": false
+  },
+  {
+    "name": "malformed UTF-8 byte",
+    "contents": "{{HASH}}  {{FILENAME}}\n",
+    "encoding": "utf8-with-invalid-byte",
+    "invalidByteAfter": "{{HASH}}",
+    "valid": false,
+    "expectedError": "The downloaded Windows ZIP checksum has an invalid format."
+  },
+  {
+    "name": "UTF-16LE byte-order mark",
+    "contents": "{{HASH}}  {{FILENAME}}\n",
+    "encoding": "utf16le",
+    "valid": false
+  },
+  {
+    "name": "one space separator",
+    "contents": "{{HASH}} {{FILENAME}}\n",
+    "valid": false
+  },
+  {
+    "name": "wrong filename",
+    "contents": "{{HASH}}  another windows build.zip\n",
+    "valid": false
+  },
+  {
+    "name": "filename with different case",
+    "contents": "{{HASH}}  {{LOWERCASE_FILENAME}}\n",
+    "valid": false
+  },
+  {
+    "name": "wrong hash",
+    "contents": "{{WRONG_HASH}}  {{FILENAME}}\n",
+    "valid": false
+  },
+  {
+    "name": "extra line",
+    "contents": "{{HASH}}  {{FILENAME}}\nextra-line\n",
+    "valid": false
+  },
+  {
+    "name": "two final line endings",
+    "contents": "{{HASH}}  {{FILENAME}}\n\n",
+    "valid": false
+  },
+  {
+    "name": "lone carriage return",
+    "contents": "{{HASH}}  {{FILENAME}}\r",
+    "valid": false
+  },
+  {
+    "name": "invalid hash length",
+    "contents": "{{HASH}}x  {{FILENAME}}\n",
+    "valid": false
+  }
+]

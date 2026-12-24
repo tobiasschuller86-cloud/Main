@@ -1,6 +1,7 @@
 name: Windows signing check monitor
 
 on:
+  pull_request:
   # Run independently of the weekly certificate workflow so it can detect a
   # removed, disabled, or missed schedule in that workflow.
   schedule:
@@ -11,7 +12,22 @@ permissions:
   issues: write
 
 jobs:
+  validate-windows-installer-workflow:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require the monitored Windows installer workflow
+        run: |
+          if [ ! -f .github/workflows/windows-installer.yml ]; then
+            echo "::error::.github/workflows/windows-signing-check-monitor.yml depends on .github/workflows/windows-installer.yml; do not remove or rename the monitored workflow without updating this monitor."
+            exit 1
+          fi
+
   alert-on-missed-certificate-check:
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Check scheduled Windows certificate workflow health
@@ -26,6 +42,7 @@ jobs:
             const workflowUrl =
               `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/workflows/windows-installer.yml`;
             const stoppedTitle = "Windows signing certificate check has stopped running";
+            const missingWorkflowTitle = "Windows installer workflow is missing";
             const failedTitle = "Windows signing certificate check failed";
             let workflowState = null;
             let workflowMissing = false;
@@ -72,9 +89,6 @@ jobs:
               workflowDisabled ||
               !latestRun ||
               !latestRunIsRecent;
-            const failed =
-              Boolean(latestCompletedRun) &&
-              latestCompletedRun.conclusion !== "success";
 
             const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner,
@@ -82,10 +96,19 @@ jobs:
               state: "all",
               per_page: 100,
             });
+            const hasOpenFailureAlert = issues.some(
+              (issue) =>
+                !issue.pull_request &&
+                issue.title === failedTitle &&
+                issue.state === "open"
+            );
+            const failed = latestCompletedRun
+              ? latestCompletedRun.conclusion !== "success"
+              : hasOpenFailureAlert;
 
-            async function updateAlert(title, shouldBeOpen, body) {
+            async function updateAlert(title, shouldBeOpen, body, relatedTitles = [title]) {
               const alerts = issues.filter(
-                (issue) => !issue.pull_request && issue.title === title
+                (issue) => !issue.pull_request && relatedTitles.includes(issue.title)
               );
               const openAlerts = alerts.filter((issue) => issue.state === "open");
               if (!shouldBeOpen) {
@@ -100,7 +123,11 @@ jobs:
                 return;
               }
 
-              const alert = openAlerts[0] || alerts[0];
+              const alert =
+                openAlerts.find((issue) => issue.title === title) ||
+                openAlerts[0] ||
+                alerts.find((issue) => issue.title === title) ||
+                alerts[0];
               if (alert) {
                 for (const duplicate of openAlerts.filter(
                   (issue) => issue.number !== alert.number
@@ -116,6 +143,7 @@ jobs:
                   owner,
                   repo,
                   issue_number: alert.number,
+                  ...(alert.title !== title ? { title } : {}),
                   body,
                   ...(alert.state === "closed" ? { state: "open" } : {}),
                 });
@@ -163,10 +191,15 @@ jobs:
                 : `[Open the Windows installer workflow](${workflowUrl})`,
             ].join("\n");
 
-            await updateAlert(stoppedTitle, stopped, stoppedBody);
+            await updateAlert(
+              workflowMissing ? missingWorkflowTitle : stoppedTitle,
+              stopped,
+              stoppedBody,
+              [stoppedTitle, missingWorkflowTitle]
+            );
             await updateAlert(failedTitle, failed, failedBody);
 
-            if (!stopped && !failed) {
+            if (!stopped && latestCompletedRun?.conclusion === "success") {
               core.info(
                 `The latest scheduled certificate check succeeded at ${latestCompletedRun.created_at}.`
               );

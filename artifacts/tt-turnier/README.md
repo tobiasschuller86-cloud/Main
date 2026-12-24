@@ -27,21 +27,63 @@ Starte das Setup erst, wenn die Hashes übereinstimmen.
 
 ## Portable ZIP herunterladen und prüfen
 
-Lade aus demselben GitHub-Release die ZIP-Datei und die passende
-`Tischtennis-Turnier-<Version>-x64-<signed-oder-unsigned>.zip.sha256` herunter.
-Speichere beide Dateien im selben Ordner. Berechne den Hash der ZIP-Datei in
-PowerShell:
+Lade aus demselben GitHub-Release beide zusammengehörenden Dateien herunter:
+
+- `Tischtennis-Turnier-<Version>-x64-<signed-oder-unsigned>.zip` – die portable App
+- `Tischtennis-Turnier-<Version>-x64-<signed-oder-unsigned>.zip.sha256` – die Prüfsumme dazu
+
+Speichere beide Dateien im selben Ordner. Öffne PowerShell dort und ersetze im
+folgenden Befehl die Platzhalter durch den heruntergeladenen ZIP-Dateinamen:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Tischtennis-Turnier-<Version>-x64-<signed-oder-unsigned>.zip
+$zip = '.\Tischtennis-Turnier-<Version>-x64-<signed-oder-unsigned>.zip'
+$checksumFile = "${zip}.sha256"
+if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+  throw 'ZIP-Datei fehlt. Lade ZIP und Prüfsummendatei aus demselben Release herunter; verwende keine ungeprüfte ZIP-Datei.'
+}
+if (-not (Test-Path -LiteralPath $checksumFile -PathType Leaf)) {
+  throw 'Prüfsummendatei fehlt. Lade ZIP und Prüfsummendatei aus demselben Release herunter; verwende keine ungeprüfte ZIP-Datei.'
+}
+$checksumText = [IO.File]::ReadAllText($checksumFile) -replace "`r?`n$", ''
+if ($checksumText -notmatch '^([0-9a-fA-F]{64})  ([^\r\n]+)$') {
+  throw 'Prüfsummendatei ist ungültig. ZIP nicht entpacken oder starten; lade beide Dateien erneut herunter.'
+}
+if ($Matches[2] -cne (Split-Path -Leaf $zip)) {
+  throw 'Der Dateiname in der Prüfsummendatei stimmt nicht mit der ZIP überein. ZIP nicht entpacken oder starten; lade beide Dateien erneut herunter.'
+}
+$expectedHash = $Matches[1]
+$actualHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+if ($actualHash -ine $expectedHash) {
+  throw 'Prüfsumme stimmt nicht überein. ZIP nicht entpacken oder starten; lade beide Dateien erneut herunter.'
+}
+Write-Host 'Prüfsumme stimmt überein. Die ZIP-Datei kann verwendet werden.'
 ```
 
-Vergleiche den angezeigten 64-stelligen SHA-256-Hash exakt mit dem Hash in der
-passenden `.zip.sha256`-Datei. Prüfe auch, dass die Prüfsummendatei den Namen
-der heruntergeladenen ZIP nennt. Bei einer Abweichung die ZIP nicht entpacken
-oder starten; lade beide Dateien erneut aus demselben Release herunter.
-Ersetze die Platzhalter im PowerShell-Befehl durch den heruntergeladenen
-Dateinamen.
+Auf macOS oder Linux speicherst du ebenfalls beide Dateien im selben Ordner,
+öffnest dort ein Terminal und ersetzt die Platzhalter durch den heruntergeladenen
+ZIP-Dateinamen. Die Prüfsummendatei hat denselben Namen mit zusätzlichem
+`.sha256` am Ende:
+
+**macOS:**
+
+```sh
+zip='Tischtennis-Turnier-<Version>-x64-<signed-oder-unsigned>.zip'
+checksum_file="${zip}.sha256"
+shasum -a 256 -c "$checksum_file"
+```
+
+**Linux:**
+
+```sh
+zip='Tischtennis-Turnier-<Version>-x64-<signed-oder-unsigned>.zip'
+checksum_file="${zip}.sha256"
+sha256sum --check "$checksum_file"
+```
+
+Die Befehle prüfen den SHA-256-Hash der ZIP und ob die Prüfsummendatei den
+Namen der ZIP nennt. Eine erfolgreiche Prüfung zeigt `OK`. Bei einer
+Abweichung oder einem Fehler die ZIP nicht entpacken oder starten; lade beide
+Dateien erneut aus demselben Release herunter.
 
 ## Portable ZIP aktualisieren und wiederherstellen
 

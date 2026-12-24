@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { blankTournament, type Tournament, updateRegisteredPair } from './tournament';
+import { createTournamentBackup, importTournamentBackup, parseStoredTournament } from './backup';
 import { installDesktopStorage, type DurableStorageBridge } from './desktop-storage';
 
 function memory() {
@@ -58,6 +60,268 @@ test('a synced snapshot restores data even if Chromium loses all of its local st
   for (const key of ['tt-turnier-workspaces-v1', 'tt-turnier-tournament-v1-two', 'tt-turnier-recovery-v1']) {
     assert.equal(restarted.getItem(key), first.getItem(key));
   }
+});
+
+test('a saved workspace reload retains the exact decomposed accented group name', () => {
+  const enteredGroupName = 'Gruppe A\u0308';
+  const tournament: Tournament = {
+    ...blankTournament('2026-12-22'),
+    groups: [{ id: 'g1', name: enteredGroupName }],
+  };
+  const firstSession = memory();
+  const disk = bridge();
+  installDesktopStorage(firstSession, disk.api, assert.fail);
+  firstSession.setItem('tt-turnier-workspaces-v1', JSON.stringify({
+    activeId: 'unicode-group',
+    workspaces: [{ id: 'unicode-group', name: 'Turnier' }],
+  }));
+  firstSession.setItem('tt-turnier-tournament-v1-unicode-group', JSON.stringify(tournament));
+
+  const restartedSession = memory();
+  installDesktopStorage(restartedSession, disk.api, assert.fail);
+  const saved = parseStoredTournament(
+    restartedSession.getItem('tt-turnier-tournament-v1-unicode-group')!,
+  );
+
+  assert.equal(saved.success, true);
+  if (!saved.success) return;
+  const restoredGroupName = saved.tournament.groups?.find((group) => group.id === 'g1')?.name;
+  assert.equal(restoredGroupName, enteredGroupName);
+  assert.deepEqual(Buffer.from(restoredGroupName ?? '', 'utf8'), Buffer.from(enteredGroupName, 'utf8'));
+});
+
+test('imported custom accented group labels survive desktop storage restart', () => {
+  const tournament: Tournament = {
+    ...blankTournament('2026-12-22'),
+    groups: [
+      { id: 'group-outer', name: 'Äußere Gruppe' },
+      { id: 'group-fr', name: 'Französische Équipe' },
+    ],
+  };
+  const firstSession = memory();
+  const disk = bridge();
+  installDesktopStorage(firstSession, disk.api, assert.fail);
+  const tournamentKey = 'tt-turnier-tournament-v1-imported';
+  const result = importTournamentBackup(
+    JSON.stringify(createTournamentBackup(tournament, '2026-12-22T12:00:00.000Z')),
+    blankTournament('2026-12-22'),
+    (imported) => firstSession.setItem(tournamentKey, JSON.stringify(imported)),
+    () => true,
+  );
+
+  assert.deepEqual(result, { success: true, imported: true });
+
+  const restartedSession = memory();
+  installDesktopStorage(restartedSession, disk.api, assert.fail);
+  const saved = parseStoredTournament(restartedSession.getItem(tournamentKey)!);
+
+  assert.equal(saved.success, true);
+  if (!saved.success) return;
+  assert.deepEqual(
+    saved.tournament.groups?.map(({ id, name }) => ({ id, name })),
+    [
+      { id: 'group-outer', name: 'Äußere Gruppe' },
+      { id: 'group-fr', name: 'Französische Équipe' },
+    ],
+  );
+});
+
+test('an imported completed knockout result keeps its score and flags after desktop storage restarts', () => {
+  const tournament: Tournament = {
+    ...blankTournament('2026-12-22'),
+    name: 'KO-Wiederherstellung',
+    phase: 'knockout',
+    players: [
+      { id: 'm1', name: 'Max', category: 'men', groupId: 'g1' },
+      { id: 'w1', name: 'Mia', category: 'women', groupId: 'g1' },
+      { id: 'm2', name: 'Moritz', category: 'men', groupId: 'g1' },
+      { id: 'w2', name: 'Wanda', category: 'women', groupId: 'g1' },
+    ],
+    pairs: [
+      { id: 'pair-1', menPlayerId: 'm1', womenPlayerId: 'w1', groupId: 'g1' },
+      { id: 'pair-2', menPlayerId: 'm2', womenPlayerId: 'w2', groupId: 'g1' },
+    ],
+    groups: [{ id: 'g1', name: 'Gruppe 1' }],
+    qualifiedIds: ['m1', 'w1', 'm2', 'w2'],
+    matches: [{
+      id: 'third-place',
+      stage: 'knockout',
+      round: 1,
+      groupId: null,
+      side1: ['m1', 'w2'],
+      side2: ['m2', 'w1'],
+      status: 'completed',
+      sets: [{ p1: 11, p2: 8 }, { p1: 9, p2: 11 }, { p1: 11, p2: 7 }],
+      winnerSide: 1,
+      tableNumber: 3,
+      isBye: false,
+      isThirdPlace: true,
+    }],
+  };
+  const firstSession = memory();
+  const disk = bridge();
+  installDesktopStorage(firstSession, disk.api, assert.fail);
+  const imported: Tournament[] = [];
+  const result = importTournamentBackup(
+    JSON.stringify(createTournamentBackup(tournament, '2026-12-22T12:00:00.000Z')),
+    blankTournament('2026-12-22'),
+    (value) => {
+      imported.push(value);
+      firstSession.setItem('tt-turnier-tournament-v1-one', JSON.stringify(value));
+    },
+    () => true,
+  );
+
+  assert.deepEqual(result, { success: true, imported: true });
+  assert.equal(imported.length, 1);
+  const expectedMatch = tournament.matches[0];
+
+  const restartedSession = memory();
+  installDesktopStorage(restartedSession, disk.api, assert.fail);
+  const saved = parseStoredTournament(restartedSession.getItem('tt-turnier-tournament-v1-one')!);
+
+  assert.equal(saved.success, true);
+  if (!saved.success) return;
+  assert.deepEqual(saved.tournament.matches, [expectedMatch]);
+  assert.equal(saved.tournament.matches[0].stage, 'knockout');
+  assert.deepEqual(saved.tournament.matches[0].side1, expectedMatch.side1);
+  assert.deepEqual(saved.tournament.matches[0].side2, expectedMatch.side2);
+  assert.deepEqual(saved.tournament.matches[0].sets, expectedMatch.sets);
+  assert.equal(saved.tournament.matches[0].winnerSide, expectedMatch.winnerSide);
+  assert.equal(saved.tournament.matches[0].isBye, false);
+  assert.equal(saved.tournament.matches[0].isThirdPlace, true);
+});
+
+test('a club-only pair edit keeps results and player links after desktop storage restarts', () => {
+  const tournament: Tournament = {
+    ...blankTournament('2026-12-22'),
+    phase: 'groups',
+    players: [
+      { id: 'm1', name: 'Max', club: 'TTC Nord', category: 'men', groupId: 'g1' },
+      { id: 'w1', name: 'Mia', club: 'TTC Nord', category: 'women', groupId: 'g1' },
+      { id: 'm2', name: 'Moritz', club: 'DJK Beispiel', category: 'men', groupId: 'g1' },
+      { id: 'w2', name: 'Wanda', club: 'DJK Beispiel', category: 'women', groupId: 'g1' },
+    ],
+    pairs: [
+      { id: 'pair-1', menPlayerId: 'm1', womenPlayerId: 'w1', groupId: 'g1' },
+      { id: 'pair-2', menPlayerId: 'm2', womenPlayerId: 'w2', groupId: 'g1' },
+    ],
+    groups: [{ id: 'g1', name: 'Gruppe 1' }],
+    matches: [{
+      id: 'club-edit-result',
+      stage: 'group',
+      round: 1,
+      groupId: 'g1',
+      side1: ['m1', 'w1'],
+      side2: ['m2', 'w2'],
+      status: 'completed',
+      sets: [{ p1: 11, p2: 8 }, { p1: 11, p2: 9 }],
+      winnerSide: 1,
+      tableNumber: 2,
+    }],
+  };
+  const edited = updateRegisteredPair(
+    tournament,
+    'pair-2',
+    { men: 'Moritz', women: 'Wanda' },
+    'TTC Süd',
+    () => {
+      throw new Error('a club-only edit must not replace player records');
+    },
+  );
+  const updatedTournament: Tournament = { ...tournament, ...edited };
+  const firstSession = memory();
+  const disk = bridge();
+  installDesktopStorage(firstSession, disk.api, assert.fail);
+  firstSession.setItem('tt-turnier-workspaces-v1', JSON.stringify({
+    activeId: 'club-edit',
+    workspaces: [{ id: 'club-edit', name: 'Club edit' }],
+  }));
+  firstSession.setItem('tt-turnier-tournament-v1-club-edit', JSON.stringify(updatedTournament));
+
+  const restartedSession = memory();
+  installDesktopStorage(restartedSession, disk.api, assert.fail);
+  const saved = parseStoredTournament(restartedSession.getItem('tt-turnier-tournament-v1-club-edit')!);
+
+  assert.equal(saved.success, true);
+  if (!saved.success) return;
+  assert.deepEqual(saved.tournament.matches, tournament.matches);
+  assert.deepEqual(saved.tournament.groups, tournament.groups);
+  assert.deepEqual(saved.tournament.pairs, tournament.pairs);
+  assert.deepEqual(
+    saved.tournament.pairs.map((pair) => [
+      pair.id,
+      pair.menPlayerId,
+      pair.womenPlayerId,
+      saved.tournament.players.find((player) => player.id === pair.menPlayerId)?.name,
+      saved.tournament.players.find((player) => player.id === pair.womenPlayerId)?.name,
+      saved.tournament.players.find((player) => player.id === pair.menPlayerId)?.club,
+      saved.tournament.players.find((player) => player.id === pair.womenPlayerId)?.club,
+    ]),
+    [
+      ['pair-1', 'm1', 'w1', 'Max', 'Mia', 'TTC Nord', 'TTC Nord'],
+      ['pair-2', 'm2', 'w2', 'Moritz', 'Wanda', 'TTC Süd', 'TTC Süd'],
+    ],
+  );
+});
+
+test('a rejected backup with a conflicting pair cannot replace the desktop save after restart', () => {
+  const currentTournament: Tournament = {
+    ...blankTournament('2026-12-22'),
+    name: 'Gespeichertes Turnier',
+    players: [
+      { id: 'm1', name: 'Max', category: 'men', groupId: 'g1' },
+      { id: 'w1', name: 'Mia', category: 'women', groupId: 'g1' },
+    ],
+    pairs: [{ id: 'pair-1', menPlayerId: 'm1', womenPlayerId: 'w1', groupId: 'g1' }],
+    groups: [{ id: 'g1', name: 'Gruppe 1' }],
+  };
+  const conflictingBackup: Tournament = {
+    ...currentTournament,
+    players: [
+      ...currentTournament.players,
+      { id: 'w2', name: 'Wanda', category: 'women', groupId: 'g1' },
+    ],
+    pairs: [
+      ...currentTournament.pairs,
+      { id: 'pair-2', menPlayerId: 'm1', womenPlayerId: 'w2', groupId: 'g1' },
+    ],
+  };
+  const firstSession = memory();
+  const disk = bridge();
+  installDesktopStorage(firstSession, disk.api, assert.fail);
+  const tournamentKey = 'tt-turnier-tournament-v1-one';
+  firstSession.setItem(tournamentKey, JSON.stringify(currentTournament));
+  const currentRaw = firstSession.getItem(tournamentKey);
+  const imported: Tournament[] = [];
+  let confirmationCalls = 0;
+
+  const result = importTournamentBackup(
+    JSON.stringify(createTournamentBackup(conflictingBackup, '2026-12-22T12:00:00.000Z')),
+    currentTournament,
+    (replacement) => {
+      imported.push(replacement);
+      firstSession.setItem(tournamentKey, JSON.stringify(replacement));
+    },
+    () => {
+      confirmationCalls += 1;
+      return true;
+    },
+  );
+
+  assert.equal(result.success, false);
+  if (!result.success) assert.match(result.message, /Spieler ist mehreren Paaren zugeordnet/);
+  assert.equal(confirmationCalls, 0, 'an invalid backup should be rejected before confirmation');
+  assert.deepEqual(imported, []);
+  assert.equal(firstSession.getItem(tournamentKey), currentRaw);
+
+  const restartedSession = memory();
+  installDesktopStorage(restartedSession, disk.api, assert.fail);
+  const saved = parseStoredTournament(restartedSession.getItem(tournamentKey)!);
+
+  assert.equal(saved.success, true);
+  if (!saved.success) return;
+  assert.deepEqual(saved.tournament, currentTournament);
 });
 
 test('native writes finish before local storage changes; a disk error leaves the previous value intact', () => {

@@ -22,6 +22,48 @@ function Get-WindowsSigningConfigurationStatus {
   }
 }
 
+function Get-WindowsSigningFailureReason {
+  [CmdletBinding()]
+  param(
+    [AllowNull()]
+    [string]$ErrorMessage
+  )
+
+  if ([string]::IsNullOrWhiteSpace($ErrorMessage)) {
+    return ""
+  }
+
+  if ($ErrorMessage -eq "Unable to read the Windows signing certificate. Verify the certificate data and password secrets.") {
+    return "unreadable-certificate"
+  }
+  if ($ErrorMessage -eq "The Windows signing certificate expiry date is invalid.") {
+    return "invalid-expiry"
+  }
+  if ($ErrorMessage -match "not approved for code signing") {
+    return "invalid-signing-purpose"
+  }
+  if ($ErrorMessage -match "certificate chain (could not be validated|is not trusted)") {
+    return "untrusted-certificate-chain"
+  }
+  if ($ErrorMessage -match "does not contain its private signing key") {
+    return "missing-private-key"
+  }
+  if ($ErrorMessage -match "certificate expired on") {
+    return "expired-certificate"
+  }
+  if ($ErrorMessage -match "certificate is not valid before") {
+    return "not-yet-valid-certificate"
+  }
+  if ($ErrorMessage -match "does not allow digital signatures") {
+    return "invalid-key-usage"
+  }
+  if ($ErrorMessage -match "certificate authority|multiple private keys|duplicate Basic Constraints extensions") {
+    return "invalid-certificate-profile"
+  }
+
+  return ""
+}
+
 function Get-WindowsSigningCertificateInfo {
   [CmdletBinding()]
   param(
@@ -30,6 +72,9 @@ function Get-WindowsSigningCertificateInfo {
 
     [AllowNull()]
     [string]$Password,
+
+    [AllowNull()]
+    [string]$TestOnlyTrustedRootCertificateBase64,
 
     [datetime]$NowUtc = [datetime]::UtcNow,
 
@@ -53,6 +98,7 @@ function Get-WindowsSigningCertificateInfo {
   $certificateCollection = $null
   $signingCertificate = $null
   $chain = $null
+  $testTrustedRoot = $null
   $accepted = $false
   try {
     try {
@@ -96,6 +142,23 @@ function Get-WindowsSigningCertificateInfo {
     }
     if ($basicConstraintsExtensions.Count -eq 1) {
       try {
+        $basicConstraintsReader = [System.Formats.Asn1.AsnReader]::new(
+          $basicConstraintsExtensions[0].RawData,
+          [System.Formats.Asn1.AsnEncodingRules]::DER
+        )
+        $basicConstraintsSequence = $basicConstraintsReader.ReadSequence()
+        $isCertificateAuthority = $false
+        if ($basicConstraintsSequence.HasData) {
+          $isCertificateAuthority = $basicConstraintsSequence.ReadBoolean()
+        }
+        if ($basicConstraintsSequence.HasData) {
+          $pathLengthConstraint = $basicConstraintsSequence.ReadInteger()
+          if ($pathLengthConstraint -lt 0 -or -not $isCertificateAuthority) {
+            throw "The Basic Constraints path length is invalid."
+          }
+        }
+        $basicConstraintsSequence.ThrowIfNotEmpty()
+        $basicConstraintsReader.ThrowIfNotEmpty()
         $basicConstraints = [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new(
           $basicConstraintsExtensions[0],
           $basicConstraintsExtensions[0].Critical
@@ -192,18 +255,28 @@ function Get-WindowsSigningCertificateInfo {
       default { [datetime]::SpecifyKind($NowUtc, [DateTimeKind]::Utc) }
     }
     if ($startsAt -gt $now) {
-      throw "The Windows signing certificate is not valid before $($startsAt.ToString('yyyy-MM-dd HH:mm:ss')) UTC. Use a certificate that is currently valid before packaging."
+      throw "The Windows signing certificate is not valid before $($startsAt.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC. Use a certificate that is currently valid before packaging."
     }
 
     $isExpired = $expiresAt -le $now
     if ($isExpired -and -not $AllowExpired) {
-      throw "The Windows signing certificate expired on $($expiresAt.ToString('yyyy-MM-dd')) UTC. Renew it before packaging."
+      throw "The Windows signing certificate expired on $($expiresAt.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)) UTC. Renew it before packaging."
     }
 
     $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
     $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
     $chain.ChainPolicy.VerificationFlags = [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::NoFlag
     $chain.ChainPolicy.VerificationTime = $now
+    if (-not [string]::IsNullOrWhiteSpace($TestOnlyTrustedRootCertificateBase64)) {
+      try {
+        $testTrustedRootBytes = [Convert]::FromBase64String($TestOnlyTrustedRootCertificateBase64)
+        $testTrustedRoot = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($testTrustedRootBytes)
+        $chain.ChainPolicy.TrustMode = [System.Security.Cryptography.X509Certificates.X509ChainTrustMode]::CustomRootTrust
+        [void]$chain.ChainPolicy.CustomTrustStore.Add($testTrustedRoot)
+      } catch {
+        throw "Unable to load the test-only trusted root certificate."
+      }
+    }
     [void]$chain.ChainPolicy.ApplicationPolicy.Add(
       [System.Security.Cryptography.Oid]::new("1.3.6.1.5.5.7.3.3")
     )
@@ -222,6 +295,16 @@ function Get-WindowsSigningCertificateInfo {
     $chainProblems = @()
     $ignoredExpiredLeafStatusCount = 0
     foreach ($element in $chain.ChainElements) {
+      $isIssuer = $element.Certificate.Thumbprint -ne $signingCertificate.Thumbprint
+      if ($isIssuer) {
+        $issuerStartsAt = $element.Certificate.NotBefore.ToUniversalTime()
+        $issuerExpiresAt = $element.Certificate.NotAfter.ToUniversalTime()
+        if ($issuerStartsAt -gt $now -or $issuerExpiresAt -le $now) {
+          # Some chain providers do not report an expired trust anchor as NotTimeValid.
+          # Enforce the injected-time rule for every issuer, including the trusted root.
+          $chainProblems += [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NotTimeValid
+        }
+      }
       foreach ($status in $element.ChainElementStatus) {
         $isAllowedExpiredLeaf = (
           $AllowExpired -and
@@ -244,13 +327,14 @@ function Get-WindowsSigningCertificateInfo {
     }
 
     if (-not $isExpired -and ($expiresAt - $now).TotalDays -le 30) {
-      Write-Host "::warning::The Windows signing certificate expires on $($expiresAt.ToString('yyyy-MM-dd')) UTC. Renew it before the next release."
+      Write-Host "::warning::The Windows signing certificate expires on $($expiresAt.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)) UTC. Renew it before the next release."
     }
 
     $accepted = $true
     return [pscustomobject]@{
       HasCertificate = $true
       CertificateBytes = $certificateBytes
+      Thumbprint = $signingCertificate.Thumbprint
       ExpiresAt = $expiresAt
       IsExpired = $isExpired
       RenewalNeeded = (-not $isExpired -and ($expiresAt - $now).TotalDays -le 30)
@@ -258,6 +342,9 @@ function Get-WindowsSigningCertificateInfo {
   } finally {
     if ($chain) {
       $chain.Dispose()
+    }
+    if ($testTrustedRoot) {
+      $testTrustedRoot.Dispose()
     }
     if ($certificateCollection) {
       foreach ($certificate in $certificateCollection) {

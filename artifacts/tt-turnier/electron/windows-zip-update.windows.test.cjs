@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -35,8 +36,34 @@ test('extracts an intact archive using the Windows update extractor', windowsOnl
       env: { ...process.env, TT_TEST_SOURCE: sourceDirectory, TT_TEST_ZIP: zipPath },
     });
 
-    await extractWindowsZip(zipPath, destination);
+    const expectedHash = createHash('sha256').update(await fs.readFile(zipPath)).digest('hex');
+    await extractWindowsZip(zipPath, destination, expectedHash);
     assert.equal(await fs.readFile(path.join(destination, 'update-marker.txt'), 'utf8'), 'complete update');
+  });
+});
+
+test('rejects a ZIP changed after checksum verification without extracting files', windowsOnly, async () => {
+  await withTemporaryDirectory(async (directory) => {
+    const sourceDirectory = path.join(directory, 'source');
+    const zipPath = path.join(directory, 'changed.zip');
+    const destination = path.join(directory, 'destination');
+    await fs.mkdir(sourceDirectory);
+    await fs.mkdir(destination);
+    await fs.writeFile(path.join(sourceDirectory, 'update-marker.txt'), 'replacement contents');
+    execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "Compress-Archive -Path (Join-Path $env:TT_TEST_SOURCE '*') -DestinationPath $env:TT_TEST_ZIP",
+    ], {
+      windowsHide: true,
+      env: { ...process.env, TT_TEST_SOURCE: sourceDirectory, TT_TEST_ZIP: zipPath },
+    });
+
+    const verifiedHash = createHash('sha256').update(await fs.readFile(zipPath)).digest('hex');
+    await fs.writeFile(zipPath, Buffer.from('replaced after verification'));
+    await assert.rejects(() => extractWindowsZip(zipPath, destination, verifiedHash));
+    assert.deepEqual(await fs.readdir(destination), []);
   });
 });
 
@@ -61,7 +88,8 @@ test('rejects archives containing paths outside the selected update folder', win
       env: { ...process.env, TT_TEST_ZIP: zipPath },
     });
 
-    await assert.rejects(() => extractWindowsZip(zipPath, destination));
+    const expectedHash = createHash('sha256').update(await fs.readFile(zipPath)).digest('hex');
+    await assert.rejects(() => extractWindowsZip(zipPath, destination, expectedHash));
     await assert.rejects(() => fs.access(outsideFile), { code: 'ENOENT' });
     assert.deepEqual(await fs.readdir(destination), []);
   });

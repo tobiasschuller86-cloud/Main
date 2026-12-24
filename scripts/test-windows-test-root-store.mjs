@@ -14,7 +14,6 @@ test("Windows test trust setup requires elevation and avoids CurrentUser Root", 
 
 test("all previously stalled tests use the shared test trust setup and retain cleanup", () => {
   for (const name of [
-    "test-windows-signing-certificate.ps1",
     "test-partial-windows-packaging-cleanup.ps1",
     "test-signed-windows-packaging.ps1",
   ]) {
@@ -27,10 +26,24 @@ test("all previously stalled tests use the shared test trust setup and retain cl
   }
 });
 
+test("certificate-chain tests use controlled roots without modifying OS trust stores", () => {
+  const certificateTest = read("test-windows-signing-certificate.ps1");
+  assert.doesNotMatch(certificateTest, /Open-WindowsTestRootStore|X509Store/);
+  assert.match(certificateTest, /TestOnlyTrustedRootCertificateBase64/);
+  assert.match(certificateTest, /CN=Controlled Test Root/);
+  assert.match(certificateTest, /CN=Controlled Test Intermediate/);
+  assert.match(certificateTest, /CN=Controlled Test Publisher/);
+  assert.match(certificateTest, /PublisherOnlyPfxBase64/);
+  assert.match(certificateTest, /-ExpiredIntermediate/);
+  assert.match(certificateTest, /-IncludeRootInPfx/);
+  assert.match(certificateTest, /-TestTrustedRootCertificateBase64 \$otherControlledChain\.RootCertificateBase64/);
+});
+
 test("production certificate validation does not load the test trust helper", () => {
   for (const name of ["windows-signing-certificate.ps1", "package-windows-builds.ps1"]) {
     assert.doesNotMatch(read(name), /windows-test-root-store|Open-WindowsTestRootStore/);
   }
+  assert.doesNotMatch(read("package-windows-builds.ps1"), /TestOnlyTrustedRootCertificateBase64/);
   assert.match(read("windows-signing-certificate.ps1"), /\$chain\.Build\(\$signingCertificate\)/);
 });
 

@@ -36,6 +36,17 @@ test('returns clear feedback when a release link cannot open in the browser', as
   });
 });
 
+test('opens a valid release link and reports success', async () => {
+  const openedUrls = [];
+  const result = await openExternalSafely(
+    'https://github.com/example/tt-turnier/releases/latest',
+    async (url) => { openedUrls.push(url); },
+  );
+
+  assert.deepEqual(openedUrls, ['https://github.com/example/tt-turnier/releases/latest']);
+  assert.deepEqual(result, { success: true });
+});
+
 test('does not open non-GitHub URLs through the desktop bridge', async () => {
   let opened = false;
   const result = await openExternalSafely('https://example.com', async () => { opened = true; });

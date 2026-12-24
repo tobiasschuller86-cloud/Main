@@ -11,7 +11,7 @@ const source = await readFile(new URL('./windows-installer-smoke.mjs', import.me
 test('all smoke failures report bounded app output and Windows context before cleanup', () => {
   const failureHandler = source.slice(source.lastIndexOf('} catch (error) {'));
   assert.match(failureHandler, /appProcess\?\.startupDiagnostics/);
-  assert.match(failureHandler, /describeWindowsStartup\(appProcess\.pid\)/);
+  assert.match(failureHandler, /describeWindowsStartup\(appProcess\.applicationPid \|\| appProcess\.pid\)/);
   assert.ok(failureHandler.indexOf('throw error') < failureHandler.indexOf('await stopApp'));
 });
 const helper = source.slice(
@@ -99,6 +99,48 @@ test('the actual PowerShell output preserves umlauts and Japanese profile charac
   if (unavailable) t.skip('PowerShell is not installed on this non-Windows runner');
 });
 
+test('the ZIP profile check requires Japanese characters and an existing profile directory', async () => {
+  const check = source.slice(
+    source.indexOf('async function verifyUnicodeProfileContext()'),
+    source.indexOf('async function verifyUnicodeZipSessionPath()'),
+  );
+  let isDirectory = true;
+  const context = vm.createContext({
+    process: { env: { USERPROFILE: 'C:\\Users\\卓球-smoke' } },
+    stat: async () => ({ isDirectory: () => isDirectory }),
+    console: { log() {} },
+  });
+  vm.runInContext(`${check}\nglobalThis.verify = verifyUnicodeProfileContext;`, context);
+  await context.verify();
+
+  context.process.env.USERPROFILE = 'C:\\Users\\tt-smök';
+  await assert.rejects(context.verify(), /containing Japanese characters/);
+  context.process.env.USERPROFILE = 'C:\\Users\\卓球-smoke';
+  isDirectory = false;
+  await assert.rejects(context.verify(), /profile path is not a directory/);
+});
+
+test('the ZIP profile check requires a space and an existing profile directory', async () => {
+  const check = source.slice(
+    source.indexOf('async function verifyProfileWithSpacesContext()'),
+    source.indexOf('async function verifyUnicodeZipSessionPath()'),
+  );
+  let isDirectory = true;
+  const context = vm.createContext({
+    process: { env: { USERPROFILE: 'C:\\Users\\卓球 space-smoke' } },
+    stat: async () => ({ isDirectory: () => isDirectory }),
+    console: { log() {} },
+  });
+  vm.runInContext(`${check}\nglobalThis.verify = verifyProfileWithSpacesContext;`, context);
+  await context.verify();
+
+  context.process.env.USERPROFILE = 'C:\\Users\\卓球-smoke';
+  await assert.rejects(context.verify(), /containing a space/);
+  context.process.env.USERPROFILE = 'C:\\Users\\卓球 space-smoke';
+  isDirectory = false;
+  await assert.rejects(context.verify(), /profile path containing a space is not a directory/);
+});
+
 for (const [label, output, accepted] of [
   ['standard account', 'False\r\n', true],
   ['administrator', 'True\r\n', false],
@@ -128,6 +170,7 @@ test('app launch retains bounded startup diagnostics without changing security a
   const context = vm.createContext({
     executablePath: 'test.exe',
     debuggingPort: 9222,
+    shortcutPrivacySmoke: false,
     spawn: (_file, args, options) => {
       assert.ok(!args.includes('--no-sandbox'));
       assert.deepEqual(Array.from(options.stdio), ['ignore', 'pipe', 'pipe']);
@@ -140,6 +183,34 @@ test('app launch retains bounded startup diagnostics without changing security a
   child.stderr.emit('data', Buffer.from('startup error'));
   assert.equal(child.startupDiagnostics.length, 8_000);
   assert.ok(child.startupDiagnostics.endsWith('startup error'));
+});
+
+test('the rejected-update smoke launches the real shortcut with bounded app diagnostics', () => {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  let powershell;
+  const context = vm.createContext({
+    executablePath: 'C:\\tt turnier install\\Tischtennis-Turnier.exe',
+    debuggingPort: 9222,
+    shortcutPrivacySmoke: false,
+    activeShortcutPath: 'C:\\Users\\runner\\Desktop\\Tischtennis-Turnier.lnk',
+    spawn: (file, args, options) => {
+      assert.equal(file, 'powershell.exe');
+      assert.equal(options.windowsHide, true);
+      powershell = args.at(-1);
+      return child;
+    },
+    win32,
+  });
+  const launch = source.slice(source.indexOf('function launchApp('), source.indexOf('async function findAppPage('));
+  vm.runInContext(`${launch}\nlaunchApp();`, context);
+  assert.match(powershell, /\$shortcutPath = 'C:\\Users\\runner\\Desktop\\Tischtennis-Turnier\.lnk'/);
+  assert.match(powershell, /Start-Process -FilePath \$shortcutPath -ArgumentList \$startArguments/);
+  assert.match(powershell, /--remote-debugging-port=9222/);
+  assert.match(powershell, /Where-Object \{ \$_\.ExecutablePath -eq \$expectedTarget/);
+  assert.deepEqual(Array.from(child.stdout.eventNames()), ['data']);
+  assert.deepEqual(Array.from(child.stderr.eventNames()), ['data']);
 });
 
 test('native startup inspection is bounded and reports failures without overriding the launch error', () => {
@@ -227,6 +298,89 @@ test('a desktop storage failure is reported immediately rather than mistaken for
   const check = harness([page({ storageError: 'Cannot read saved tournament file' })]);
   await assert.rejects(check.check(), /Desktop storage initialization failed: Cannot read saved tournament file/);
   assert.equal(check.calls(), 1);
+});
+
+test('the damaged-snapshot smoke requires a blocking error and confirmation that data was not replaced', async () => {
+  const helper = source.slice(
+    source.indexOf('async function verifyDesktopStorageError('),
+    source.indexOf('async function verifyReleaseNotesLink('),
+  );
+  const context = vm.createContext({
+    waitForPageValue: async (_url, expression, expected) => {
+      const heading = 'Gespeicherte Turnierdaten können nicht gelesen werden';
+      const alertText = `${heading} Die lokale Turnierdatei konnte nicht gelesen werden. Gespeicherte Daten wurden nicht ersetzt.`;
+      const actual = vm.runInNewContext(expression, {
+        document: {
+          querySelector(selector) {
+            if (selector === '[data-testid="desktop-storage-error"]') {
+              return { textContent: alertText, querySelector: () => ({ textContent: heading }) };
+            }
+            return null;
+          },
+        },
+      });
+      assert.equal(actual, expected);
+    },
+  });
+  vm.runInContext(`${helper}\nglobalThis.check = verifyDesktopStorageError;`, context);
+  await context.check('synthetic-devtools-url');
+});
+
+test('the ZIP write-failure smoke requires an explicit unsaved-change warning', async () => {
+  const helper = source.slice(
+    source.indexOf('async function verifyDesktopStorageWriteError('),
+    source.indexOf('async function prepareProfileStorageWriteFailure('),
+  );
+  const context = vm.createContext({
+    waitForPageValue: async (_url, expression, expected) => {
+      const actual = vm.runInNewContext(expression, {
+        document: {
+          querySelector(selector) {
+            if (selector !== '[data-testid="desktop-storage-error"]') return null;
+            return {
+              textContent: 'Änderung nicht gespeichert. Die Änderung konnte nicht dauerhaft gespeichert werden. Bitte prüfe Speicherplatz und Schreibrechte.',
+              querySelector: () => ({ textContent: 'Änderung nicht gespeichert' }),
+            };
+          },
+        },
+      });
+      assert.equal(actual, expected);
+    },
+  });
+  vm.runInContext(`${helper}\nglobalThis.check = verifyDesktopStorageWriteError;`, context);
+  await context.check('synthetic-devtools-url');
+});
+
+test('the ZIP restart check requires exact Unicode tournament and player names', async () => {
+  const helper = source.slice(
+    source.indexOf('async function verifyUnicodeTournamentNamesAfterRestart('),
+    source.indexOf('async function verifyTournamentAfterWindowsSessionRestart('),
+  );
+  const expectedPlayers = ['Müller, Anna', '小林 玲奈', 'Zoë Müller', '李 明'];
+  const context = vm.createContext({
+    zipUnicodeTournamentName: 'Turnier 東京 – Münster 2026',
+    zipUnicodePlayerNames: expectedPlayers,
+    activeTournamentExpression: () => 'window.savedTournament',
+    evaluatePage: async (_url, expression) => {
+      if (expression.includes('window.savedTournament')) {
+        return {
+          tournament: context.savedTournament.name,
+          players: context.savedTournament.players.map((player) => player.name),
+        };
+      }
+      return null;
+    },
+    waitForPageValue: async (_url, expression, expected) => {
+      assert.ok(expression.includes(JSON.stringify(expectedPlayers)));
+      assert.equal(expected, true);
+    },
+  });
+  vm.runInContext(`${helper}\nglobalThis.check = verifyUnicodeTournamentNamesAfterRestart;`, context);
+
+  context.savedTournament = { name: 'Turnier 東京 – Münster 2026', players: expectedPlayers.map((name) => ({ name })) };
+  await context.check('synthetic-devtools-url');
+  context.savedTournament.players[0].name = 'Müller,  Anna';
+  await assert.rejects(context.check('synthetic-devtools-url'), /non-ASCII tournament or player names changed/);
 });
 
 for (const [label, options] of [

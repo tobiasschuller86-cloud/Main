@@ -27,6 +27,56 @@ test('snapshots remain readable immediately after their writer is forcibly termi
   assert.equal(createDurableStorage(directory).load(), raw);
 });
 
+test('an imported tournament and its displaced recovery copy survive an app restart', (t) => {
+  const directory = temporary(t);
+  const active = {
+    name: 'Older-build import',
+    players: [{ id: 'old-1', name: 'Older player' }],
+    pairs: [],
+    groups: [{ id: 'old-group', name: 'Older group' }],
+    matches: [],
+  };
+  const displaced = {
+    name: 'Tournament before import',
+    players: [{ id: 'saved-1', name: 'Saved player' }],
+    pairs: [{ id: 'saved-pair', playerIds: ['saved-1'] }],
+    groups: [{ id: 'saved-group', name: 'Saved group' }],
+    matches: [{
+      id: 'saved-match',
+      stage: 'group',
+      round: 1,
+      groupId: 'saved-group',
+      side1: ['saved-1'],
+      side2: ['saved-2'],
+      status: 'completed',
+      sets: [{ p1: 11, p2: 7 }, { p1: 11, p2: 8 }],
+      winnerSide: 1,
+    }],
+  };
+  const raw = JSON.stringify({
+    format: STORAGE_FORMAT,
+    version: 1,
+    entries: {
+      'tt-turnier-state-v2': JSON.stringify(active),
+      'tt-turnier-recovery-v1': JSON.stringify([{
+        id: 'recovery-copy',
+        savedAt: '2026-12-18T12:00:00.000Z',
+        raw: JSON.stringify({ tournament: displaced }),
+      }]),
+    },
+  });
+  createDurableStorage(directory).save(raw);
+
+  const reopened = createDurableStorage(directory).load();
+  assert.ok(reopened);
+  const entries = parseSnapshot(reopened).entries;
+  assert.deepEqual(JSON.parse(entries['tt-turnier-state-v2']), active);
+  assert.deepEqual(
+    JSON.parse(JSON.parse(entries['tt-turnier-recovery-v1'])[0].raw).tournament,
+    displaced,
+  );
+});
+
 test('the file is synced before atomic replacement, and failed writes keep the old snapshot', (t) => {
   const directory = temporary(t);
   const store = createDurableStorage(directory);
@@ -50,6 +100,35 @@ test('the file is synced before atomic replacement, and failed writes keep the o
   }
 });
 
+test('a failed profile-file write returns an explicit error and keeps the prior snapshot', (t) => {
+  const directory = temporary(t);
+  const store = createDurableStorage(directory);
+  const original = snapshot('Saved before failed edit');
+  store.save(original);
+  const failingStore = createDurableStorage(directory, {
+    ...fs,
+    renameSync() { throw Object.assign(new Error('Profile storage is not writable'), { code: 'EACCES' }); },
+  });
+  const handlers = new Map();
+  const reports = [];
+  registerDurableStorageHandlers(
+    { on: (channel, handler) => handlers.set(channel, handler) },
+    failingStore,
+    (...args) => reports.push(args),
+  );
+  const frame = { url: 'ttturnier://app/' };
+  const event = { senderFrame: frame, sender: { mainFrame: frame } };
+
+  handlers.get('tt-turnier:save-storage')(event, snapshot('Unsaved edit'));
+
+  assert.deepEqual(event.returnValue, {
+    ok: false,
+    message: 'Die Änderung konnte nicht dauerhaft gespeichert werden. Bitte prüfe Speicherplatz und Schreibrechte.',
+  });
+  assert.equal(store.load(), original);
+  assert.deepEqual(reports, [['Desktop tournament storage failed:', 'EACCES']]);
+});
+
 test('missing storage permits migration, but corruption is explicit and never rewritten', (t) => {
   const directory = temporary(t);
   const store = createDurableStorage(directory);
@@ -57,6 +136,30 @@ test('missing storage permits migration, but corruption is explicit and never re
   fs.writeFileSync(store.filePath, '{broken');
   assert.throws(() => store.load());
   assert.equal(fs.readFileSync(store.filePath, 'utf8'), '{broken');
+});
+
+test('the installed-app load reports damaged snapshots without replacing their contents', (t) => {
+  const store = createDurableStorage(temporary(t));
+  const damaged = '{damaged tournament snapshot';
+  fs.writeFileSync(store.filePath, damaged);
+  const handlers = new Map();
+  const reports = [];
+  registerDurableStorageHandlers(
+    { on: (channel, handler) => handlers.set(channel, handler) },
+    store,
+    (...args) => reports.push(args),
+  );
+  const frame = { url: 'ttturnier://app/' };
+  const event = { senderFrame: frame, sender: { mainFrame: frame } };
+
+  handlers.get('tt-turnier:load-storage')(event);
+
+  assert.deepEqual(event.returnValue, {
+    ok: false,
+    message: 'Die lokale Turnierdatei konnte nicht gelesen werden. Gespeicherte Daten wurden nicht ersetzt.',
+  });
+  assert.equal(reports.length, 1);
+  assert.equal(fs.readFileSync(store.filePath, 'utf8'), damaged);
 });
 
 test('different Windows-profile directories keep independent snapshots', (t) => {

@@ -14,7 +14,12 @@ function Test-WindowsZipChecksum {
     throw "The downloaded Windows ZIP checksum is missing."
   }
 
-  $checksumLine = [IO.File]::ReadAllText($checksumPath)
+  try {
+    $checksumBytes = [IO.File]::ReadAllBytes($checksumPath)
+    $checksumLine = [System.Text.UTF8Encoding]::new($false, $true).GetString($checksumBytes)
+  } catch {
+    throw "The downloaded Windows ZIP checksum has an invalid format."
+  }
   if ($checksumLine -notmatch '\A([0-9a-fA-F]{64})  ([^\r\n]+)(?:\r?\n)?\z') {
     throw "The downloaded Windows ZIP checksum has an invalid format."
   }

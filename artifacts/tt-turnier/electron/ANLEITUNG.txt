@@ -12,6 +12,25 @@ bleiben bei Neustarts, Updates und auch nach einer Deinstallation erhalten.
 Jedes Windows-Benutzerkonto hat eigene Turnierdaten; andere Konten sehen diese
 Daten nicht.
 
+DOWNLOAD VOR DEM START PRÜFEN
+Prüfe die heruntergeladene Setup-Datei oder ZIP-Datei vor dem Start mit der
+GitHub CLI (gh). Öffne PowerShell, gib den vollständigen Dateipfad ein und führe
+diesen Befehl aus:
+
+$datei = Read-Host "Pfad zur heruntergeladenen Setup- oder ZIP-Datei"
+gh attestation verify $datei --repo tobiasschuller86-cloud/Main --signer-workflow tobiasschuller86-cloud/Main/.github/workflows/windows-installer.yml
+
+Eine erfolgreiche Prüfung bestätigt, dass genau diese Datei vom Workflow
+„Windows desktop builds“ im Repository tobiasschuller86-cloud/Main erstellt und
+attestiert wurde. Schlägt die Prüfung fehl, starte die Datei nicht und entpacke
+die ZIP-Datei nicht. Lade sie erneut aus dem offiziellen GitHub-Release herunter.
+
+Die Herkunftsprüfung bestätigt Repository und Build-Workflow. Sie ist getrennt
+von der Authenticode-Signatur und bestätigt weder den Herausgeber noch, dass
+Windows dessen Signatur vertraut. Prüfe die Authenticode-Signatur der Setup-Datei
+zusätzlich über deren Windows-Dateieigenschaften. Eine ZIP-Datei selbst ist keine
+Authenticode-signierte ausführbare Datei.
+
 PORTABLE VERSION
 Falls du stattdessen die ZIP-Version verwendest, entpacke sie vollständig in
 einen Ordner und starte Tischtennis-Turnier.exe.
@@ -29,16 +48,17 @@ ZIP-VERSION AKTUALISIEREN
 3. Öffne in der App Einstellungen und wähle „Windows-ZIP auswählen und starten“.
    Wähle die ZIP-Datei und danach einen Zielordner außerhalb des bisherigen
    App-Ordners. Die App prüft Prüfsumme, Dateiinhalte und Version, entpackt in
-   einen neuen Ordner und startet die neue Version. Die bisherige App wird
-   nicht überschrieben.
-4. Prüfe in der neuen Version, ob deine Turnierdaten vorhanden sind. Erst wenn
-   alles funktioniert, kannst du den alten App-Ordner löschen. Die Daten bleiben
-   unabhängig von beiden App-Ordnern im Windows-Benutzerprofil gespeichert.
+   einen eigenen Versionsordner und startet die neue Version. Der bisherige
+   App-Ordner bleibt unverändert und kann weiterhin gestartet werden.
+4. Prüfe in der neuen Version, ob deine Turnierdaten vorhanden sind und alles
+   funktioniert. Erst danach kannst du den alten App-Ordner löschen. Die Daten
+   bleiben unabhängig von beiden App-Ordnern im Windows-Benutzerprofil gespeichert.
 
 Wird das Entpacken unterbrochen, die ZIP-Prüfung abgelehnt oder startet die
 neue Version nicht, bleibt die bisherige App verfügbar. Lösche nur den neu
 angelegten oder unvollständigen Versionsordner und starte die bisherige App.
-Lösche nicht den Datenordner im Windows-Benutzerprofil.
+Wenn du nach dem Test zur bisherigen Version zurückkehren möchtest, starte sie
+aus ihrem unveränderten Ordner. Lösche nicht den Datenordner im Windows-Benutzerprofil.
 
 Die App läuft lokal auf diesem Windows-Gerät und benötigt weder Replit noch
 eine Internetverbindung. Für Updateprüfung und Downloads wird Internet benötigt.

@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { checkForNewerWindowsRelease } = require('./update-check.cjs');
 const { createWindowOpenHandler, openExternalSafely } = require('./external-links.cjs');
-const { stageAndLaunchWindowsZipUpdate } = require('./windows-zip-update.cjs');
+const { previewWindowsZipUpdate, stageAndLaunchWindowsZipUpdate } = require('./windows-zip-update.cjs');
 const { createDurableStorage, registerDurableStorageHandlers } = require('./durable-storage.cjs');
 
 protocol.registerSchemesAsPrivileged([
@@ -90,12 +90,18 @@ ipcMain.handle('tt-turnier:check-for-update', async (_event, releaseNotesUrl) =>
   });
 });
 
+ipcMain.handle('tt-turnier:get-app-version', () => app.getVersion());
+
 ipcMain.handle('tt-turnier:open-external', (_event, url) =>
   openExternalSafely(url, (target) => shell.openExternal(target)));
+
+ipcMain.handle('tt-turnier:open-current-app-folder', async () =>
+  shell.openPath(path.dirname(process.execPath)));
 
 ipcMain.handle('tt-turnier:install-portable-update', async (event) => {
   if (process.platform !== 'win32') return { status: 'unsupported' };
   const parentWindow = BrowserWindow.fromWebContents(event.sender);
+  const recoveryFolder = path.dirname(process.execPath);
   const zipDialog = await dialog.showOpenDialog(parentWindow, {
     title: 'Windows-Update-ZIP auswählen',
     properties: ['openFile'],
@@ -109,17 +115,52 @@ ipcMain.handle('tt-turnier:install-portable-update', async (event) => {
   });
   if (parentDialog.canceled || !parentDialog.filePaths[0]) return { status: 'cancelled' };
 
+  let failureStage = 'checksum';
   try {
+    event.sender.send('tt-turnier:portable-update-progress', {
+      stage: 'checksum',
+      message: 'Prüfe ZIP-Prüfsumme und Versionsnummer …',
+    });
+    const preview = await previewWindowsZipUpdate({
+      zipPath: zipDialog.filePaths[0],
+      parentDirectory: parentDialog.filePaths[0],
+      currentVersion: app.getVersion(),
+      currentExecutable: process.execPath,
+    });
+    if (preview.status !== 'ready') return preview;
+    event.sender.send('tt-turnier:portable-update-progress', {
+      stage: 'checksum',
+      message: 'Prüfsumme und Version bestätigt. Zielordner wird angezeigt.',
+    });
+    const confirmation = await dialog.showMessageBox(parentWindow, {
+      type: 'question',
+      title: 'Windows-ZIP-Aktualisierung bestätigen',
+      message: `Version ${preview.version} wird in einem neuen Ordner vorbereitet.`,
+      detail: `Zielordner:\\n${preview.folder}\\n\\nDie bisherige App bleibt unverändert. Erst nach der Bestätigung beginnt das Entpacken.`,
+      buttons: ['Aktualisierung starten', 'Abbrechen'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (confirmation.response !== 0) return { status: 'cancelled' };
+
     return await stageAndLaunchWindowsZipUpdate({
       zipPath: zipDialog.filePaths[0],
       parentDirectory: parentDialog.filePaths[0],
       currentVersion: app.getVersion(),
       currentExecutable: process.execPath,
       openPath: (filePath) => shell.openPath(filePath),
+      expectedPreviewHash: preview.hash,
+      onProgress: (stage, message) => {
+        failureStage = stage;
+        event.sender.send('tt-turnier:portable-update-progress', { stage, message });
+      },
     });
   } catch (error) {
     return {
       status: 'failed',
+      stage: failureStage,
+      recoveryFolder,
       message: error instanceof Error
         ? error.message
         : 'Die ZIP-Aktualisierung ist fehlgeschlagen. Die bisherige App bleibt unverändert.',

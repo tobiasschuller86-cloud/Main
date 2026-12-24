@@ -9,13 +9,36 @@ on:
   # Check weekly; the shared certificate check validates signing usage and dates, and notifies on expiry or within 30 days.
   schedule:
     - cron: "17 9 * * 1"
+    - cron: "*/15 * * * *"
 
 permissions:
   contents: read
 
 jobs:
+  test-portable-zip-checks:
+    if: github.event_name != 'schedule'
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test documented macOS or Linux ZIP checksum command
+        run: pnpm --filter @workspace/tt-turnier run test:portable-zip-checks
+      - name: Test Windows release recovery guidance checks
+        run: pnpm --filter @workspace/tt-turnier run test:windows-release-guidance-contract
+
   scheduled-certificate-expiry-check:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' && github.event.schedule == '17 9 * * 1'
+    concurrency:
+      group: windows-certificate-expiry-check
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write
@@ -73,15 +96,21 @@ jobs:
                   -not $validExpiry -or
                   $parsedExpiry.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) -ne $expiryDate
                 ) {
-                  "failure-reason=invalid-expiry" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
                   throw "The Windows signing certificate expiry date is invalid."
                 }
               Write-Host "Windows signing certificate validity check completed."
+              Write-Host "Windows signing certificate is valid through $expiryDate UTC."
               "has-certificate=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
                 "expires-at=$expiryDate" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
                 "expiry-data-valid=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
               "certificate-expired=$($certificateInfo.IsExpired.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
               "renewal-needed=$($certificateInfo.RenewalNeeded.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            } catch {
+              $failureReason = Get-WindowsSigningFailureReason -ErrorMessage $_.Exception.Message
+              if (-not [string]::IsNullOrWhiteSpace($failureReason)) {
+                "failure-reason=$failureReason" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+              }
+              throw
             } finally {
               if ($certificateInfo -and $certificateInfo.CertificateBytes) {
                 [Array]::Clear($certificateInfo.CertificateBytes, 0, $certificateInfo.CertificateBytes.Length)
@@ -126,8 +155,15 @@ jobs:
               return;
             }
 
+            const rawMaintainer = process.env.WINDOWS_SIGNING_MAINTAINERS || "";
+            const configuredMaintainer = rawMaintainer.trim();
+            const maintainerMentionPattern =
+              /^@[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?)?$/;
             const maintainerMention =
-              process.env.WINDOWS_SIGNING_MAINTAINERS?.trim() || `@${owner}`;
+              !/[\r\n\u2028\u2029]/.test(rawMaintainer) &&
+              maintainerMentionPattern.test(configuredMaintainer)
+              ? configuredMaintainer
+              : `@${owner}`;
             const missingSecrets = process.env.WINDOWS_SIGNING_MISSING_SECRETS
               .split(",")
               .filter(Boolean);
@@ -222,14 +258,34 @@ jobs:
               return;
             }
 
+            const rawMaintainer = process.env.WINDOWS_SIGNING_MAINTAINERS || "";
+            const configuredMaintainer = rawMaintainer.trim();
+            const maintainerMentionPattern =
+              /^@[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?)?$/;
             const maintainerMention =
-              process.env.WINDOWS_SIGNING_MAINTAINERS?.trim() || `@${owner}`;
+              !/[\r\n\u2028\u2029]/.test(rawMaintainer) &&
+              maintainerMentionPattern.test(configuredMaintainer)
+              ? configuredMaintainer
+              : `@${owner}`;
             const invalidExpiryFailure =
               process.env.WINDOWS_SIGNING_FAILURE_REASON === "invalid-expiry" ||
               (invalidExpiry && !checkFailed);
-            const detail = invalidExpiryFailure
-              ? "The scheduled check returned missing or invalid certificate expiry data."
-              : "The scheduled check could not read or validate the configured signing credentials, or another validation step failed. Review the run for the specific reason.";
+            const failureGuidance = {
+              "unreadable-certificate": "GitHub could not read the configured Windows signing certificate. Check that WINDOWS_CERTIFICATE_BASE64 contains the complete base64-encoded PFX and that WINDOWS_CERTIFICATE_PASSWORD matches it, then update the repository secrets. Do not paste either value into an issue or log.",
+              "invalid-expiry": "The scheduled check could not read a valid certificate expiry date. Verify that the PFX contains a valid publisher certificate, then replace the repository secrets if needed.",
+              "invalid-signing-purpose": "The certificate is not approved for code signing. Use a publisher certificate whose Enhanced Key Usage includes Code Signing (1.3.6.1.5.5.7.3.3).",
+              "untrusted-certificate-chain": "The certificate chain is not trusted. Use a publisher certificate from a trusted code-signing authority and include every required intermediate certificate in the PFX. The root certificate must be trusted separately; adding it to the PFX does not establish trust.",
+              "missing-private-key": "The certificate has no private signing key. Replace it with a PFX that contains the publisher certificate and its private key.",
+              "expired-certificate": "The publisher certificate has expired. Renew it and update the repository certificate and password secrets.",
+              "not-yet-valid-certificate": "The publisher certificate is not valid yet. Update the repository secrets with a certificate that is currently valid.",
+              "invalid-key-usage": "The certificate does not allow digital signatures. Use a publisher certificate whose Key Usage includes Digital Signature.",
+              "invalid-certificate-profile": "The certificate is not a valid end-entity publisher certificate. Use a non-CA publisher certificate with one private signing key.",
+            };
+            const failureReason = process.env.WINDOWS_SIGNING_FAILURE_REASON;
+            const detail = failureGuidance[failureReason] ||
+              (invalidExpiryFailure
+                ? failureGuidance["invalid-expiry"]
+                : "The scheduled check could not read or validate the configured signing credentials, or another validation step failed. Review the run for the specific reason.");
             const body = [
               `${maintainerMention} The scheduled Windows signing certificate check failed.`,
               "",
@@ -278,7 +334,6 @@ jobs:
             const expiresAt = process.env.WINDOWS_SIGNING_EXPIRES_AT;
             const renewalNeeded = process.env.WINDOWS_SIGNING_RENEWAL_NEEDED === "true";
             const titlePrefix = "Windows signing certificate renewal:";
-            const title = `${titlePrefix} ${expiresAt} UTC`;
             const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner,
               repo,
@@ -288,9 +343,6 @@ jobs:
             const reminders = issues.filter((issue) =>
               !issue.pull_request && issue.title.startsWith(titlePrefix)
             );
-            const matchingReminders = reminders.filter((issue) => issue.title === title);
-            const matchingReminder =
-              matchingReminders.find((issue) => issue.state === "open") || matchingReminders[0];
             const openReminders = reminders.filter((issue) => issue.state === "open");
             if (process.env.WINDOWS_SIGNING_CONFIGURED !== "true") {
               for (const issue of openReminders) {
@@ -303,8 +355,30 @@ jobs:
               }
               return;
             }
+            const parsedExpiry = /^\d{4}-\d{2}-\d{2}$/.test(expiresAt || "")
+              ? new Date(`${expiresAt}T00:00:00.000Z`)
+              : null;
+            if (
+              !parsedExpiry ||
+              Number.isNaN(parsedExpiry.getTime()) ||
+              parsedExpiry.toISOString().slice(0, 10) !== expiresAt
+            ) {
+              core.warning("Skipping the Windows certificate renewal reminder because the expiry date is missing or invalid.");
+              return;
+            }
+            const title = `${titlePrefix} ${expiresAt} UTC`;
+            const matchingReminders = reminders.filter((issue) => issue.title === title);
+            const matchingReminder =
+              matchingReminders.find((issue) => issue.state === "open") || matchingReminders[0];
+            const rawMaintainer = process.env.WINDOWS_SIGNING_MAINTAINERS || "";
+            const configuredMaintainer = rawMaintainer.trim();
+            const maintainerMentionPattern =
+              /^@[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?)?$/;
             const maintainerMention =
-              process.env.WINDOWS_SIGNING_MAINTAINERS?.trim() || `@${owner}`;
+              !/[\r\n\u2028\u2029]/.test(rawMaintainer) &&
+              maintainerMentionPattern.test(configuredMaintainer)
+              ? configuredMaintainer
+              : `@${owner}`;
             const runUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
             const reminderBody = [
               `${maintainerMention} The configured Windows publisher certificate expires on **${expiresAt} UTC**.`,
@@ -408,6 +482,29 @@ jobs:
               !issue.pull_request && issue.title.startsWith(titlePrefix)
             );
             const openAlerts = alerts.filter((issue) => issue.state === "open");
+            const currentRunId = /^\d+$/.test(process.env.GITHUB_RUN_ID || "")
+              ? BigInt(process.env.GITHUB_RUN_ID)
+              : null;
+            const runUrlPrefix =
+              `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/`;
+            const newestLinkedRunId = alerts.reduce((newest, issue) => {
+              if (typeof issue.body !== "string") return newest;
+              const linkIndex = issue.body.indexOf(runUrlPrefix);
+              if (linkIndex === -1) return newest;
+              const linkedRun = issue.body
+                .slice(linkIndex + runUrlPrefix.length)
+                .match(/^(\d+)\)/);
+              if (!linkedRun) return newest;
+              const linkedRunId = BigInt(linkedRun[1]);
+              return linkedRunId > newest ? linkedRunId : newest;
+            }, 0n);
+
+            if (currentRunId !== null && newestLinkedRunId > currentRunId) {
+              core.info(
+                `Skipped superseded Windows certificate expiration check ${process.env.GITHUB_RUN_ID}; the alert already links to a newer run.`
+              );
+              return;
+            }
 
             if (!configured || !expired) {
               for (const issue of openAlerts) {
@@ -442,6 +539,9 @@ jobs:
               });
             }
 
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            const guidanceUrl =
+              `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/blob/${process.env.GITHUB_SHA}/docs/windows-signing-certificate-renewal.md`;
             const matchingAlerts = alerts.filter((issue) => issue.title === title);
             const matchingAlert =
               matchingAlerts.find((issue) => issue.state === "open") || matchingAlerts[0];
@@ -449,20 +549,32 @@ jobs:
               for (const duplicate of alerts.filter(
                 (issue) => issue.number !== matchingAlert.number && issue.state === "open"
               )) {
-                await github.rest.issues.update({
-                  owner,
-                  repo,
-                  issue_number: duplicate.number,
-                  state: "closed",
-                });
+                try {
+                  await github.rest.issues.update({
+                    owner,
+                    repo,
+                    issue_number: duplicate.number,
+                    state: "closed",
+                  });
+                } catch {
+                  core.warning("Could not close a duplicate Windows signing certificate expiration alert; continuing to refresh the current alert.");
+                }
               }
+              const rawMaintainer = process.env.WINDOWS_SIGNING_MAINTAINERS || "";
+              const configuredMaintainer = rawMaintainer.trim();
+              const maintainerMentionPattern =
+                /^@[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?)?$/;
               const maintainerMention =
-                process.env.WINDOWS_SIGNING_MAINTAINERS?.trim() || `@${owner}`;
-              const runUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+                !/[\r\n\u2028\u2029]/.test(rawMaintainer) &&
+                maintainerMentionPattern.test(configuredMaintainer)
+                ? configuredMaintainer
+                : `@${owner}`;
               const body = [
                 `${maintainerMention} The configured Windows publisher certificate expired on **${expiresAt} UTC**.`,
                 "",
-                "Please renew the certificate before the next Windows release.",
+                "Replace the signing certificate and confirm the new expiry date before the next Windows release.",
+                "",
+                `[Certificate replacement and verification steps](${guidanceUrl})`,
                 "",
                 `[View the scheduled certificate check](${runUrl})`,
               ].join("\n");
@@ -476,8 +588,15 @@ jobs:
               return;
             }
 
+            const rawMaintainer = process.env.WINDOWS_SIGNING_MAINTAINERS || "";
+            const configuredMaintainer = rawMaintainer.trim();
+            const maintainerMentionPattern =
+              /^@[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?)?$/;
             const maintainerMention =
-              process.env.WINDOWS_SIGNING_MAINTAINERS?.trim() || `@${owner}`;
+              !/[\r\n\u2028\u2029]/.test(rawMaintainer) &&
+              maintainerMentionPattern.test(configuredMaintainer)
+              ? configuredMaintainer
+              : `@${owner}`;
             await github.rest.issues.create({
               owner,
               repo,
@@ -485,12 +604,43 @@ jobs:
               body: [
                 `${maintainerMention} The configured Windows publisher certificate expired on **${expiresAt} UTC**.`,
                 "",
-                "Please renew the certificate before the next Windows release.",
+                "Replace the signing certificate and confirm the new expiry date before the next Windows release.",
+                "",
+                `[Certificate replacement and verification steps](${guidanceUrl})`,
+                "",
+                `[View the scheduled certificate check](${runUrl})`,
               ].join("\n"),
             });
 
+  scheduled-release-download-check:
+    if: github.event_name == 'schedule'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Alert for published releases missing Windows downloads
+        uses: actions/github-script@v7
+        env:
+          WINDOWS_RELEASE_MAINTAINERS: ${{ vars.WINDOWS_SIGNING_MAINTAINERS }}
+        with:
+          script: |
+            const { checkStaleWindowsReleases } = require("./scripts/windows-release-download-alert.cjs");
+            const { owner, repo } = context.repo;
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            await checkStaleWindowsReleases({
+              github,
+              core,
+              owner,
+              repo,
+              runUrl,
+              maintainerMention: process.env.WINDOWS_RELEASE_MAINTAINERS?.trim(),
+            });
+
   build-renderer:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' || github.event.schedule == '17 9 * * 1'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -502,8 +652,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @workspace/tt-turnier...
+      - name: Verify renderer release validation workflow settings
+        run: node --test artifacts/tt-turnier/electron/release-config.test.cjs
       - name: Build the Windows release renderer
         env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
           TT_TURNIER_RELEASE_BUILD: ${{ github.event_name == 'release' }}
         run: pnpm --filter @workspace/tt-turnier run build:desktop
       - name: Test tournament backups and schedules
@@ -525,7 +678,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check noninteractive test certificate safeguards
         run: node scripts/test-windows-test-root-store.mjs
-      - name: Test Windows signing certificate usage and validity checks
+      - name: Test Windows signing certificate chain, usage, and validity checks
         shell: pwsh
         run: ./scripts/test-windows-signing-certificate.ps1
 
@@ -597,13 +750,43 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check README Windows ZIP and checksum filenames
+        working-directory: artifacts/tt-turnier
+        run: node --test scripts/windows-release-zip-guidance.test.mjs
       - name: Test Windows update availability checks
         working-directory: artifacts/tt-turnier
         run: node --test electron/update-check.test.cjs electron/external-links.test.cjs electron/release-config.test.cjs electron/windows-zip-update.test.cjs electron/durable-storage.test.cjs scripts/windows-recovery-smoke.test.mjs scripts/windows-overview-smoke.test.mjs scripts/windows-devtools-smoke.test.mjs scripts/windows-cli-smoke.test.mjs
       - name: Test mocked Windows release asset verification
         run: bash ./scripts/test-windows-release-assets.sh
-      - name: Test Windows release upload rollback and retry
+      - name: Check published Windows installer signature validation
+        run: node --test scripts/windows-release-signature-check.test.mjs
+      - name: Test Windows release upload rollback and signing-change cleanup
         run: bash ./scripts/test-publish-windows-release-assets.sh
+      - name: Test missing Windows release signer metadata alerts
+        run: node ./scripts/test-windows-release-recovery-alert.mjs
+
+  test-settings-update-ui:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @workspace/tt-turnier...
+      - uses: browser-actions/setup-chrome@v1
+        id: setup-chrome
+        with:
+          chrome-version: stable
+          install-dependencies: true
+      - name: Test Settings Windows checksum controls in Chromium
+        env:
+          CHROMIUM_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: pnpm --filter @workspace/tt-turnier run test:settings-update-ui
 
   test-unsigned-windows-packaging:
     if: github.event_name != 'schedule'
@@ -623,15 +806,29 @@ jobs:
           name: tt-turnier-renderer
           path: artifacts/tt-turnier/dist/public
       - run: pnpm install --frozen-lockfile --filter @workspace/tt-turnier...
+      - name: Verify the fork pull request build and smoke-check workflow
+        run: node --test ./scripts/windows-fork-pr-build.test.mjs
       - name: Package and verify unsigned Windows builds without secrets
         env:
           WINDOWS_CERTIFICATE_BASE64: ""
           WINDOWS_CERTIFICATE_PASSWORD: ""
         shell: pwsh
         run: ./scripts/package-windows-builds.ps1
+      - name: Verify unsigned installer and ZIP recovery guidance
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem "generated-artifacts/tt-turnier-windows" -Filter "Tischtennis-Turnier-*-x64-unsigned.exe" -File)
+          $zipBuilds = @(Get-ChildItem "generated-artifacts/tt-turnier-windows" -Filter "Tischtennis-Turnier-*-x64-unsigned.zip" -File)
+          if ($installers.Count -ne 1 -or $zipBuilds.Count -ne 1) {
+            throw "Expected exactly one unsigned Windows installer and ZIP build."
+          }
+
+          & "$env:GITHUB_WORKSPACE/artifacts/tt-turnier/scripts/test-windows-release-guidance.ps1" `
+            -InstallerPath $installers[0].FullName `
+            -ZipPath $zipBuilds[0].FullName
 
   test-signed-windows-packaging:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' || github.event.schedule == '17 9 * * 1'
     timeout-minutes: 30
     needs: build-renderer
     runs-on: windows-latest
@@ -640,6 +837,12 @@ jobs:
       - name: Test signed-output assertions without packaging
         shell: pwsh
         run: ./scripts/test-signed-output-assertions.ps1
+      - name: Test trusted timestamps for installers and ZIP executables
+        shell: pwsh
+        run: ./scripts/test-windows-release-installer-signature.ps1
+      - name: Verify real Authenticode timestamp validity windows
+        shell: pwsh
+        run: ./scripts/test-windows-release-installer-authenticode-timestamps.ps1
       - uses: pnpm/action-setup@v4
         with:
           version: 10.26.1
@@ -652,12 +855,18 @@ jobs:
           name: tt-turnier-renderer
           path: artifacts/tt-turnier/dist/public
       - run: pnpm install --frozen-lockfile --filter @workspace/tt-turnier...
+      - name: Test timestamp-authority fallback and fail-closed signing
+        shell: pwsh
+        run: ./scripts/test-windows-timestamp-fallback.ps1
       - name: Package and verify signed Windows builds with a temporary certificate
         shell: pwsh
         run: ./scripts/test-signed-windows-packaging.ps1
 
   build-installer:
+    name: Build Windows installer for smoke checks
     if: github.event_name != 'schedule'
+    outputs:
+      publisher-thumbprint: ${{ steps.package-windows-builds.outputs.publisher-thumbprint }}
     needs:
       - build-renderer
       - test-certificate-expiry
@@ -669,6 +878,7 @@ jobs:
       - test-signed-windows-packaging
       - test-windows-zip-checksum
       - test-windows-release-assets
+      - test-settings-update-ui
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -687,11 +897,39 @@ jobs:
           path: artifacts/tt-turnier/dist/public
       - run: pnpm install --frozen-lockfile --filter @workspace/tt-turnier...
       - name: Package signed or unsigned Windows builds
+        id: package-windows-builds
         env:
           WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:GITHUB_EVENT_NAME -eq "pull_request") {
+            Remove-Item Env:WINDOWS_CERTIFICATE_BASE64 -ErrorAction SilentlyContinue
+            Remove-Item Env:WINDOWS_CERTIFICATE_PASSWORD -ErrorAction SilentlyContinue
+          }
+          . ./scripts/windows-signing-certificate.ps1
+          $certificateInfo = $null
+          try {
+            $certificateInfo = Get-WindowsSigningCertificateInfo `
+              -CertificateBase64 $env:WINDOWS_CERTIFICATE_BASE64 `
+              -Password $env:WINDOWS_CERTIFICATE_PASSWORD
+            $publisherThumbprint = if ($certificateInfo.HasCertificate) {
+              $certificateInfo.Thumbprint
+            } else {
+              ""
+            }
+            "publisher-thumbprint=$publisherThumbprint" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } finally {
+            if ($certificateInfo -and $certificateInfo.CertificateBytes) {
+              [Array]::Clear(
+                $certificateInfo.CertificateBytes,
+                0,
+                $certificateInfo.CertificateBytes.Length
+              )
+            }
+          }
           ./scripts/package-windows-builds.ps1
       - name: Package older Windows upgrade smoke installer
         shell: pwsh
@@ -738,6 +976,42 @@ jobs:
             throw "Expected exactly one older Windows smoke ZIP, found $($baselineZips.Count)."
           }
           Rename-Item -LiteralPath $baselineZips[0].FullName -NewName "Tischtennis-Turnier-baseline.zip"
+      - name: Package two distinct Windows ZIP replacement builds
+        shell: pwsh
+        run: |
+          $packageVersion = node -p "require('./artifacts/tt-turnier/package.json').version"
+          if ($packageVersion -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
+            throw "Expected a stable three-part app version for the repeated ZIP replacement test, found '$packageVersion'."
+          }
+          $nextPatch = [int]$Matches[3] + 1
+          $smokeVersionBase = "$($Matches[1]).$($Matches[2]).$nextPatch-smoke"
+          $repeatArtifactDirectory = Join-Path $env:GITHUB_WORKSPACE "generated-artifacts/tt-turnier-windows-repeat"
+          if (Test-Path -LiteralPath $repeatArtifactDirectory) {
+            Remove-Item -LiteralPath $repeatArtifactDirectory -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $repeatArtifactDirectory -Force | Out-Null
+          $replacementVersions = [System.Collections.Generic.List[object]]::new()
+
+          for ($replacement = 1; $replacement -le 2; $replacement++) {
+            $smokeVersion = "$smokeVersionBase.$replacement"
+            $outputDirectory = Join-Path $repeatArtifactDirectory "build-$replacement"
+            $archiveName = "Tischtennis-Turnier-repeat-$replacement.zip"
+            Write-Host "Packaging distinct repeated ZIP replacement build $smokeVersion."
+            pnpm --filter @workspace/tt-turnier exec electron-builder --win zip "--config.extraMetadata.version=$smokeVersion" "--config.directories.output=$outputDirectory"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Repeated Windows ZIP replacement build $smokeVersion failed with exit code $LASTEXITCODE."
+            }
+            $zipBuilds = @(Get-ChildItem -LiteralPath $outputDirectory -Filter "Tischtennis-Turnier-*.zip" -File)
+            if ($zipBuilds.Count -ne 1) {
+              throw "Expected exactly one ZIP for repeated replacement build $smokeVersion, found $($zipBuilds.Count)."
+            }
+            Move-Item -LiteralPath $zipBuilds[0].FullName -Destination (Join-Path $repeatArtifactDirectory $archiveName)
+            $replacementVersions.Add(@{ archive = $archiveName; version = $smokeVersion })
+            Remove-Item -LiteralPath $outputDirectory -Recurse -Force
+          }
+          @{ replacements = @($replacementVersions) } |
+            ConvertTo-Json -Depth 4 |
+            Set-Content -LiteralPath (Join-Path $repeatArtifactDirectory "Tischtennis-Turnier-repeat-versions.json") -Encoding utf8
       - uses: actions/upload-artifact@v4
         with:
           name: tt-turnier-windows-builds
@@ -754,9 +1028,19 @@ jobs:
             generated-artifacts/tt-turnier-windows-baseline/Tischtennis-Turnier-baseline.exe
             generated-artifacts/tt-turnier-windows-baseline/Tischtennis-Turnier-baseline.zip
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tt-turnier-windows-repeat-zip-builds
+          path: |
+            generated-artifacts/tt-turnier-windows-repeat/Tischtennis-Turnier-repeat-*.zip
+            generated-artifacts/tt-turnier-windows-repeat/Tischtennis-Turnier-repeat-versions.json
+          if-no-files-found: error
 
   smoke-test-installer:
-    if: github.event_name != 'schedule'
+    name: Run Windows installer and persistence smoke checks
+    if: github.event_name == 'pull_request' || github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    outputs:
+      publisher-thumbprint: ${{ needs.build-installer.outputs.publisher-thumbprint }}
     needs: build-installer
     runs-on: windows-latest
     steps:
@@ -767,6 +1051,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Verify loaded and unloaded temporary Windows profile cleanup
+        working-directory: artifacts/tt-turnier
+        run: node --test --test-name-pattern="native Windows profile cleanup" scripts/windows-cli-smoke.test.mjs
       - uses: actions/download-artifact@v4
         with:
           name: tt-turnier-windows-builds
@@ -775,6 +1062,10 @@ jobs:
         with:
           name: tt-turnier-windows-baseline
           path: generated-artifacts/tt-turnier-windows-baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: tt-turnier-windows-repeat-zip-builds
+          path: generated-artifacts/tt-turnier-windows-repeat
       - name: Verify downloaded installer checksum
         shell: pwsh
         run: |
@@ -783,27 +1074,7 @@ jobs:
             throw "Expected exactly one Windows installer, found $($installers.Count)."
           }
 
-          $installer = $installers[0]
-          $checksumPath = "$($installer.FullName).sha256"
-          if (-not (Test-Path -LiteralPath $checksumPath -PathType Leaf)) {
-            throw "The downloaded Windows installer checksum is missing."
-          }
-
-          $checksumLine = [IO.File]::ReadAllText($checksumPath)
-          if ($checksumLine -notmatch '\A([0-9a-fA-F]{64})  ([^\r\n]+)(?:\r?\n)?\z') {
-            throw "The downloaded Windows installer checksum has an invalid format."
-          }
-          $checksumHash = $Matches[1]
-          $checksumFileName = $Matches[2]
-          if ($checksumFileName -cne $installer.Name) {
-            throw "The downloaded Windows installer checksum names a different file."
-          }
-
-          $actualHash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
-          if ($checksumHash -ine $actualHash) {
-            throw "The downloaded Windows installer does not match its SHA-256 checksum."
-          }
-          Write-Host "Verified SHA-256 checksum for $($installer.Name)."
+          & "$env:GITHUB_WORKSPACE/scripts/verify-windows-installer-checksum.ps1" -InstallerPath $installers[0].FullName
       - name: Verify downloaded ZIP checksum
         shell: pwsh
         run: |
@@ -814,7 +1085,22 @@ jobs:
 
           . "$env:GITHUB_WORKSPACE/scripts/windows-zip-checksum.ps1"
           Test-WindowsZipChecksum -ZipPath $zipBuilds[0].FullName
+      - name: Verify recovery guidance in the Windows installer and ZIP
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem "generated-artifacts/tt-turnier-windows" -Filter "Tischtennis-Turnier-*-x64-*.exe" -File)
+          $zipBuilds = @(Get-ChildItem "generated-artifacts/tt-turnier-windows" -Filter "Tischtennis-Turnier-*-x64-*.zip" -File)
+          if ($installers.Count -ne 1 -or $zipBuilds.Count -ne 1) {
+            throw "Expected exactly one downloaded Windows installer and ZIP build."
+          }
+
+          pnpm --filter @workspace/tt-turnier run test:windows-release-guidance $installers[0].FullName $zipBuilds[0].FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows release recovery guidance verification failed with exit code $LASTEXITCODE."
+          }
       - name: Verify downloaded Windows signatures and trusted timestamps
+        env:
+          EXPECTED_SIGNER_THUMBPRINT: ${{ needs.build-installer.outputs.publisher-thumbprint }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -840,32 +1126,23 @@ jobs:
             New-Item -ItemType Directory -Path $zipCheckDirectory -Force | Out-Null
             [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $zipCheckDirectory)
             $zipExecutables = @(
-              Get-ChildItem -LiteralPath $zipCheckDirectory -File -Recurse |
+              Get-ChildItem -LiteralPath $zipCheckDirectory -File -Recurse -Force |
                 Where-Object { $_.Extension -ieq ".exe" }
             )
             if ($zipExecutables.Count -eq 0) {
               throw "The downloaded Windows ZIP contains no executables to verify."
             }
 
-            $signaturePaths = @($installers[0].FullName) + @($zipExecutables | ForEach-Object { $_.FullName })
+            & "$env:GITHUB_WORKSPACE/scripts/verify-windows-release-installer-signature.ps1" `
+              -InstallerPath $installers[0].FullName `
+              -ExpectedSignerThumbprint $env:EXPECTED_SIGNER_THUMBPRINT
+
+            $signaturePaths = @($zipExecutables | ForEach-Object { $_.FullName })
             foreach ($signaturePath in $signaturePaths) {
-              $signature = Get-AuthenticodeSignature -FilePath $signaturePath
-              if ($expectedSigning -eq "signed") {
-                if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
-                  throw "Downloaded signed file '$([IO.Path]::GetFileName($signaturePath))' is not validly signed: $($signature.StatusMessage)"
-                }
-                if (-not $signature.SignerCertificate) {
-                  throw "Downloaded signed file '$([IO.Path]::GetFileName($signaturePath))' has no publisher certificate."
-                }
-                if (-not $signature.TimeStamperCertificate) {
-                  throw "Downloaded signed file '$([IO.Path]::GetFileName($signaturePath))' has no trusted timestamp."
-                }
-                Write-Host "Verified downloaded signature and trusted timestamp for $([IO.Path]::GetFileName($signaturePath))."
-              } elseif ($signature.Status -ne [System.Management.Automation.SignatureStatus]::NotSigned) {
-                throw "Expected downloaded file '$([IO.Path]::GetFileName($signaturePath))' to be unsigned, found signature status $($signature.Status)."
-              } else {
-                Write-Host "Verified downloaded unsigned file $([IO.Path]::GetFileName($signaturePath))."
-              }
+              & "$env:GITHUB_WORKSPACE/scripts/verify-windows-release-zip-executable-signature.ps1" `
+                -ExecutablePath $signaturePath `
+                -ExpectedSigning $expectedSigning `
+                -ExpectedSignerThumbprint $env:EXPECTED_SIGNER_THUMBPRINT
             }
           } finally {
             if (Test-Path -LiteralPath $zipCheckDirectory) {
@@ -884,9 +1161,10 @@ jobs:
             throw "The older Windows upgrade smoke installer is missing."
           }
 
-          $installDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-smoke-install"
+          $installDirectory = Join-Path $env:RUNNER_TEMP "tt turnier smoke install"
           $alternateInstallDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-smoke-install-alternate"
-          $install = Start-Process -FilePath $baselineInstaller -ArgumentList @("/S", "/D=$installDirectory") -Wait -PassThru
+          $installArguments = '/S /D="{0}"' -f $installDirectory
+          $install = Start-Process -FilePath $baselineInstaller -ArgumentList $installArguments -Wait -PassThru
           if ($install.ExitCode -ne 0) {
             throw "The older Windows smoke installer failed with exit code $($install.ExitCode)."
           }
@@ -918,19 +1196,59 @@ jobs:
 
           $zipDirectory = Join-Path $env:RUNNER_TEMP "tt turnier zip smoke"
           $updatedZipDirectory = Join-Path $zipDirectory "updated"
+          $deniedAccessZipDirectory = Join-Path $zipDirectory "denied-access"
           $unicodeZipDirectory = Join-Path $zipDirectory "tt-turnier-über_日本語"
+          $firstPrivacyUnicodeZipDirectory = Join-Path $zipDirectory "privacy-first-über_日本語"
+          $secondPrivacyUnicodeZipDirectory = Join-Path $zipDirectory "privacy-second-über_日本語"
+          $unicodeUpdateZipDirectory = Join-Path $zipDirectory "tt-turnier-update-über_日本語"
+          $unicodeReplacementZipDirectory = Join-Path $zipDirectory "tt-turnier-neu-über_日本語"
+          $unicodeSecondReplacementZipDirectory = Join-Path $zipDirectory "tt-turnier-neu2-über_日本語"
           $deeplyNestedZipDirectory = Join-Path $zipDirectory "deeply-nested\downloads\shared-tournament-tools\release-assets\standalone-windows-app\extracted-from-zip\organizer-workstation\table-tennis-tournament\portable"
-          New-Item -ItemType Directory -Path $updatedZipDirectory, $unicodeZipDirectory, $deeplyNestedZipDirectory -Force | Out-Null
+          New-Item -ItemType Directory -Path $updatedZipDirectory, $deniedAccessZipDirectory, $unicodeZipDirectory, $firstPrivacyUnicodeZipDirectory, $secondPrivacyUnicodeZipDirectory, $unicodeUpdateZipDirectory, $unicodeReplacementZipDirectory, $unicodeSecondReplacementZipDirectory, $deeplyNestedZipDirectory -Force | Out-Null
           [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $updatedZipDirectory)
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $deniedAccessZipDirectory)
           [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $unicodeZipDirectory)
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $firstPrivacyUnicodeZipDirectory)
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $secondPrivacyUnicodeZipDirectory)
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($baselineZip, $unicodeUpdateZipDirectory)
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $unicodeReplacementZipDirectory)
+          $firstNewerZip = Join-Path $env:GITHUB_WORKSPACE "generated-artifacts/tt-turnier-windows-repeat/Tischtennis-Turnier-repeat-1.zip"
+          if (-not (Test-Path -LiteralPath $firstNewerZip -PathType Leaf)) {
+            throw "The first successive Windows ZIP replacement build is missing."
+          }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($firstNewerZip, $unicodeSecondReplacementZipDirectory)
           [System.IO.Compression.ZipFile]::ExtractToDirectory($baselineZip, $deeplyNestedZipDirectory)
           $updatedZipApp = @(Get-ChildItem $updatedZipDirectory -Filter "Tischtennis-Turnier.exe" -File -Recurse)
           if ($updatedZipApp.Count -ne 1) {
             throw "Expected exactly one Tischtennis-Turnier.exe in the updated Windows ZIP, found $($updatedZipApp.Count)."
           }
+          $deniedAccessZipApp = @(Get-ChildItem $deniedAccessZipDirectory -Filter "Tischtennis-Turnier.exe" -File -Recurse)
+          if ($deniedAccessZipApp.Count -ne 1) {
+            throw "Expected exactly one Tischtennis-Turnier.exe in the denied-access Windows ZIP, found $($deniedAccessZipApp.Count)."
+          }
           $unicodeZipApp = @(Get-ChildItem $unicodeZipDirectory -Filter "Tischtennis-Turnier.exe" -File -Recurse)
           if ($unicodeZipApp.Count -ne 1) {
             throw "Expected exactly one Tischtennis-Turnier.exe in the Unicode-path Windows ZIP, found $($unicodeZipApp.Count)."
+          }
+          $firstPrivacyUnicodeZipApp = @(Get-ChildItem $firstPrivacyUnicodeZipDirectory -Filter "Tischtennis-Turnier.exe" -File -Recurse)
+          if ($firstPrivacyUnicodeZipApp.Count -ne 1) {
+            throw "Expected exactly one first-account Tischtennis-Turnier.exe in its Unicode-path ZIP folder, found $($firstPrivacyUnicodeZipApp.Count)."
+          }
+          $secondPrivacyUnicodeZipApp = @(Get-ChildItem $secondPrivacyUnicodeZipDirectory -Filter "Tischtennis-Turnier.exe" -File -Recurse)
+          if ($secondPrivacyUnicodeZipApp.Count -ne 1) {
+            throw "Expected exactly one second-account Tischtennis-Turnier.exe in its Unicode-path ZIP folder, found $($secondPrivacyUnicodeZipApp.Count)."
+          }
+          $unicodeUpdateZipApp = @(Get-ChildItem $unicodeUpdateZipDirectory -Filter "Tischtennis-Turnier.exe" -File -Recurse)
+          if ($unicodeUpdateZipApp.Count -ne 1) {
+            throw "Expected exactly one older Tischtennis-Turnier.exe in the Unicode update folder, found $($unicodeUpdateZipApp.Count)."
+          }
+          $unicodeReplacementZipApp = @(Get-ChildItem $unicodeReplacementZipDirectory -Filter "Tischtennis-Turnier.exe" -File -Recurse)
+          if ($unicodeReplacementZipApp.Count -ne 1) {
+            throw "Expected exactly one newer Tischtennis-Turnier.exe in the separate Unicode replacement folder, found $($unicodeReplacementZipApp.Count)."
+          }
+          $unicodeSecondReplacementZipApp = @(Get-ChildItem $unicodeSecondReplacementZipDirectory -Filter "Tischtennis-Turnier.exe" -File -Recurse)
+          if ($unicodeSecondReplacementZipApp.Count -ne 1) {
+            throw "Expected exactly one second successive Tischtennis-Turnier.exe in its separate Unicode replacement folder, found $($unicodeSecondReplacementZipApp.Count)."
           }
           $deeplyNestedZipApp = @(Get-ChildItem $deeplyNestedZipDirectory -Filter "Tischtennis-Turnier.exe" -File -Recurse)
           if ($deeplyNestedZipApp.Count -ne 1) {
@@ -938,106 +1256,126 @@ jobs:
           }
 
           "Extracted updated ZIP executable: $($updatedZipApp[0].FullName)" | Out-Host
-          "Extracted Unicode-path ZIP executable: $($unicodeZipApp[0].FullName)" | Out-Host
+          "Extracted denied-access ZIP executable: $($deniedAccessZipApp[0].FullName)" | Out-Host
+          "Extracted current ZIP executable in the Unicode-named folder: $($unicodeZipApp[0].FullName)" | Out-Host
+          "Extracted first-account privacy ZIP executable in a Unicode-named folder: $($firstPrivacyUnicodeZipApp[0].FullName)" | Out-Host
+          "Extracted second-account privacy ZIP executable in a separate Unicode-named folder: $($secondPrivacyUnicodeZipApp[0].FullName)" | Out-Host
+          "Extracted older ZIP executable in the Unicode update folder: $($unicodeUpdateZipApp[0].FullName)" | Out-Host
+          "Extracted newer ZIP executable in the separate Unicode replacement folder: $($unicodeReplacementZipApp[0].FullName)" | Out-Host
+          "Extracted second successive ZIP executable in another Unicode replacement folder: $($unicodeSecondReplacementZipApp[0].FullName)" | Out-Host
           "Extracted older ZIP executable in the deeply nested folder: $($deeplyNestedZipApp[0].FullName)" | Out-Host
           "TT_TURNIER_UPDATED_ZIP_APP_PATH=$($updatedZipApp[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TT_TURNIER_DENIED_ACCESS_ZIP_APP_PATH=$($deniedAccessZipApp[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TT_TURNIER_DENIED_ACCESS_ZIP_DIRECTORY=$deniedAccessZipDirectory" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TT_TURNIER_UNICODE_ZIP_APP_PATH=$($unicodeZipApp[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TT_TURNIER_FIRST_PRIVACY_UNICODE_ZIP_APP_PATH=$($firstPrivacyUnicodeZipApp[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TT_TURNIER_SECOND_PRIVACY_UNICODE_ZIP_APP_PATH=$($secondPrivacyUnicodeZipApp[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TT_TURNIER_UNICODE_UPDATE_OLD_ZIP_APP_PATH=$($unicodeUpdateZipApp[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TT_TURNIER_UNICODE_REPLACEMENT_ZIP_APP_PATH=$($unicodeReplacementZipApp[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TT_TURNIER_UNICODE_SECOND_REPLACEMENT_ZIP_APP_PATH=$($unicodeSecondReplacementZipApp[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TT_TURNIER_DEEPLY_NESTED_OLD_ZIP_APP_PATH=$($deeplyNestedZipApp[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TT_TURNIER_UPDATED_ZIP_DIRECTORY=$updatedZipDirectory" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TT_TURNIER_UNICODE_ZIP_DIRECTORY=$unicodeZipDirectory" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TT_TURNIER_UNICODE_UPDATE_ZIP_DIRECTORY=$unicodeUpdateZipDirectory" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TT_TURNIER_DEEPLY_NESTED_ZIP_DIRECTORY=$deeplyNestedZipDirectory" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Extract and launch ZIP near the Windows path-length limit
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $zipBuilds = @(Get-ChildItem "generated-artifacts/tt-turnier-windows" -Filter "Tischtennis-Turnier-*-x64-*.zip" -File)
-          if ($zipBuilds.Count -ne 1) {
-            throw "Expected exactly one Windows ZIP build for the near-limit path test, found $($zipBuilds.Count)."
-          }
-
-          $targetExecutablePathLength = 250
-          $updatedZipDirectory = [IO.Path]::GetFullPath($env:TT_TURNIER_UPDATED_ZIP_DIRECTORY)
-          $updatedZipPrefix = $updatedZipDirectory + [IO.Path]::DirectorySeparatorChar
-          $updatedZipExecutable = [IO.Path]::GetFullPath($env:TT_TURNIER_UPDATED_ZIP_APP_PATH)
-          if (-not $updatedZipExecutable.StartsWith($updatedZipPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "The updated ZIP executable is not inside its expected extraction folder."
-          }
-          $relativeExecutablePath = $updatedZipExecutable.Substring($updatedZipPrefix.Length)
-          $targetDirectoryPathLength = $targetExecutablePathLength - 1 - $relativeExecutablePath.Length
-          $longPathDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-near-limit"
-          if ($longPathDirectory.Length -gt $targetDirectoryPathLength) {
-            throw "The Windows runner temporary path is already too long to place the ZIP executable near the 260-character path limit."
-          }
-          while ($longPathDirectory.Length -lt $targetDirectoryPathLength) {
-            $remaining = $targetDirectoryPathLength - $longPathDirectory.Length
-            $segmentLength = [Math]::Min(40, [Math]::Max(1, $remaining - 1))
-            $segment = "p" * $segmentLength
-            $longPathDirectory = Join-Path $longPathDirectory $segment
-          }
-
-          try {
-            New-Item -ItemType Directory -Path $longPathDirectory -Force | Out-Null
-          } catch {
-            throw "The Windows runner could not create the near-limit ZIP extraction folder (target executable path length $targetExecutablePathLength): $($_.Exception.Message)"
-          }
-
-          try {
-            [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $longPathDirectory)
-          } catch {
-            throw "The Windows runner could not extract the ZIP near the traditional path-length limit at $longPathDirectory`: $($_.Exception.Message)"
-          }
-
-          $longPathAppPath = Join-Path $longPathDirectory $relativeExecutablePath
-          try {
-            $longPathApp = Get-Item -LiteralPath $longPathAppPath -ErrorAction Stop
-          } catch {
-            throw "The Windows runner could not access the executable extracted near the path-length limit at $longPathAppPath`: $($_.Exception.Message)"
-          }
-          $actualExecutablePathLength = $longPathApp.FullName.Length
-          if ($actualExecutablePathLength -lt 240 -or $actualExecutablePathLength -gt 259) {
-            throw "The near-limit ZIP executable path must be between 240 and 259 characters, found $actualExecutablePathLength at $($longPathApp.FullName)."
-          }
-
-          "Extracted near-limit ZIP executable ($actualExecutablePathLength characters): $($longPathApp.FullName)" | Out-Host
-          "TT_TURNIER_NEAR_LIMIT_ZIP_APP_PATH=$($longPathApp.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Verify near-limit ZIP launches and displays the tournament overview
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $nodePath = (Get-Command node).Source
-          $smokeScriptPath = Join-Path $env:GITHUB_WORKSPACE "artifacts/tt-turnier/scripts/windows-installer-smoke.mjs"
-          try {
-            & $nodePath $smokeScriptPath --zip-long-path $env:TT_TURNIER_NEAR_LIMIT_ZIP_APP_PATH
-            if ($LASTEXITCODE -ne 0) {
-              throw "The smoke test exited with code $LASTEXITCODE."
-            }
-          } catch {
-            throw "The near-limit Windows ZIP launch or tournament overview check failed: $($_.Exception.Message)"
-          }
-      - name: Verify ZIP persistence, account isolation, and Unicode profiles
+      - name: Verify separate-account installed-app, ZIP, and Unicode privacy
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $accountName = "ttzip-$([guid]::NewGuid().ToString('N').Substring(0, 10))"
           $passwordText = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
           $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
-          $user = New-LocalUser -Name $accountName -Password $password -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary ZIP smoke test account"
+          $user = $null
           $identity = "$env:COMPUTERNAME\$accountName"
           $workDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-standard-user-smoke"
+          $privacyWorkDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-concurrent-account-privacy"
+          $zipPrivacyWorkDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-concurrent-zip-privacy"
+          $unicodePathZipPrivacyWorkDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-concurrent-unicode-path-zip-privacy"
+          $unicodeZipPrivacyWorkDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-concurrent-unicode-zip-privacy"
           $secondAccountName = "ttzip2-$([guid]::NewGuid().ToString('N').Substring(0, 10))"
           $secondPasswordText = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
           $secondPassword = ConvertTo-SecureString $secondPasswordText -AsPlainText -Force
           $secondIdentity = "$env:COMPUTERNAME\$secondAccountName"
           $secondWorkDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-second-standard-user-smoke"
-          $unicodeAccountName = "tt-smök-$([guid]::NewGuid().ToString('N').Substring(0, 10))"
+          $unicodeAccountName = "卓球 space-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
           $unicodePasswordText = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
           $unicodePassword = ConvertTo-SecureString $unicodePasswordText -AsPlainText -Force
           $unicodeIdentity = "$env:COMPUTERNAME\$unicodeAccountName"
           $unicodeWorkDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-unicode-profile-smoke"
+          $privacyProcesses = @()
+
+          function Stop-ConcurrentPrivacyAppProcesses {
+            $failures = [System.Collections.Generic.List[string]]::new()
+            foreach ($port in @(9231, 9232)) {
+              try {
+                $appProcesses = Get-CimInstance -ClassName Win32_Process -Filter "Name='Tischtennis-Turnier.exe'" -ErrorAction Stop |
+                  Where-Object { $_.CommandLine -like "*--remote-debugging-port=$port*" }
+                foreach ($app in $appProcesses) {
+                  & taskkill.exe /PID $app.ProcessId /T /F | Out-Null
+                  $remaining = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($app.ProcessId)" -ErrorAction Stop
+                  if ($remaining) {
+                    throw "The app process $($app.ProcessId) remained active."
+                  }
+                }
+              } catch {
+                $failures.Add("Could not stop a concurrent privacy-test app process on debugging port ${port}: $($_.Exception.Message)")
+              }
+            }
+            if ($failures.Count -gt 0) {
+              throw ($failures -join " ")
+            }
+          }
+
+          function Wait-ConcurrentPrivacyPair {
+            param(
+              [System.Diagnostics.Process]$FirstProcess,
+              [System.Diagnostics.Process]$SecondProcess,
+              [string]$RendezvousDirectory,
+              [string]$CheckName
+            )
+
+            $deadline = [DateTime]::UtcNow.AddMinutes(4)
+            do {
+              $FirstProcess.Refresh()
+              $SecondProcess.Refresh()
+              foreach ($worker in @(
+                @{ Process = $FirstProcess; Role = "first" },
+                @{ Process = $SecondProcess; Role = "second" }
+              )) {
+                $process = $worker.Process
+                $role = $worker.Role
+                $completedPath = Join-Path $RendezvousDirectory "$role.completed"
+                $failedPath = Join-Path $RendezvousDirectory "$role.failed"
+                if ($process.HasExited -and -not (Test-Path -LiteralPath $completedPath) -and -not (Test-Path -LiteralPath $failedPath)) {
+                  [IO.File]::WriteAllText(
+                    $failedPath,
+                    "The $role standard-account worker exited before completing the check (exit code $($process.ExitCode))."
+                  )
+                }
+              }
+              if ($FirstProcess.HasExited -and $SecondProcess.HasExited) {
+                break
+              }
+              Start-Sleep -Seconds 1
+            } while ([DateTime]::UtcNow -lt $deadline)
+
+            $FirstProcess.Refresh()
+            $SecondProcess.Refresh()
+            if (-not $FirstProcess.HasExited -or -not $SecondProcess.HasExited) {
+              foreach ($process in @($FirstProcess, $SecondProcess)) {
+                if (-not $process.HasExited) {
+                  & taskkill.exe /PID $process.Id /T /F | Out-Null
+                }
+              }
+              Stop-ConcurrentPrivacyAppProcesses
+              throw "The two-account $CheckName privacy check did not finish within four minutes; remaining app processes were stopped."
+            }
+          }
 
           try {
+            $user = New-LocalUser -Name $accountName -Password $password -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary ZIP smoke test account"
             $secondUser = New-LocalUser -Name $secondAccountName -Password $secondPassword -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary ZIP isolation test account"
-            $unicodeUser = New-LocalUser -Name $unicodeAccountName -Password $unicodePassword -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary Unicode-profile ZIP test account"
+            $unicodeUser = New-LocalUser -Name $unicodeAccountName -Password $unicodePassword -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary Unicode-space profile ZIP test account"
             $adminGroup = Get-LocalGroup -SID "S-1-5-32-544"
             foreach ($standardUser in @($user, $secondUser, $unicodeUser)) {
               $adminMember = Get-LocalGroupMember -Group $adminGroup | Where-Object {
@@ -1061,9 +1399,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "Could not grant the second temporary ZIP smoke test account access to its log directory."
             }
+            & icacls.exe $workDirectory /grant "${secondIdentity}:(OI)(CI)RX"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the second standard account access to the installer-shortcut template."
+            }
             & icacls.exe $unicodeWorkDirectory /grant "${unicodeIdentity}:(OI)(CI)M"
             if ($LASTEXITCODE -ne 0) {
-              throw "Could not grant the Unicode-profile ZIP smoke test account access to its log directory."
+              throw "Could not grant the Unicode-and-space-profile ZIP smoke test account access to its log directory."
             }
             & icacls.exe $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY /grant "${identity}:(OI)(CI)M" /T /C
             if ($LASTEXITCODE -ne 0) {
@@ -1075,23 +1417,126 @@ jobs:
             }
             & icacls.exe $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY /grant "${unicodeIdentity}:(OI)(CI)RX" /T /C
             if ($LASTEXITCODE -ne 0) {
-              throw "Could not grant the Unicode-profile ZIP smoke test account read access to the extracted app."
+              throw "Could not grant the Unicode-and-space-profile ZIP smoke test account read access to the extracted app."
+            }
+            & icacls.exe $env:TT_TURNIER_DENIED_ACCESS_ZIP_DIRECTORY /deny "${identity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not deny the standard ZIP smoke test account access to '$env:TT_TURNIER_DENIED_ACCESS_ZIP_DIRECTORY'."
             }
             & icacls.exe $env:TT_TURNIER_UNICODE_ZIP_DIRECTORY /grant "${identity}:(OI)(CI)RX" /T /C
             if ($LASTEXITCODE -ne 0) {
               throw "Could not grant the temporary ZIP smoke test account read access to the Unicode-path extracted app."
             }
+            & icacls.exe (Split-Path -Parent $env:TT_TURNIER_FIRST_PRIVACY_UNICODE_ZIP_APP_PATH) /grant "${identity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the first standard account read access to its separate Unicode-path ZIP app."
+            }
+            & icacls.exe (Split-Path -Parent $env:TT_TURNIER_SECOND_PRIVACY_UNICODE_ZIP_APP_PATH) /grant "${secondIdentity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the second standard account read access to its separate Unicode-path ZIP app."
+            }
+            & icacls.exe $env:TT_TURNIER_UNICODE_UPDATE_ZIP_DIRECTORY /grant "${unicodeIdentity}:(OI)(CI)M" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the Unicode-and-space-profile standard account permission to recover the older ZIP app in the Unicode update folder."
+            }
+            & icacls.exe (Split-Path -Parent $env:TT_TURNIER_UNICODE_REPLACEMENT_ZIP_APP_PATH) /grant "${unicodeIdentity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the Unicode-and-space-profile smoke test account read access to the newer ZIP in the separate Unicode replacement folder."
+            }
+            & icacls.exe (Split-Path -Parent $env:TT_TURNIER_UNICODE_SECOND_REPLACEMENT_ZIP_APP_PATH) /grant "${unicodeIdentity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the Unicode-and-space-profile smoke test account read access to the second successive ZIP in its separate Unicode replacement folder."
+            }
             & icacls.exe $env:TT_TURNIER_DEEPLY_NESTED_ZIP_DIRECTORY /grant "${identity}:(OI)(CI)M" /T /C
             if ($LASTEXITCODE -ne 0) {
               throw "Could not grant the temporary ZIP smoke test account permission to replace the deeply nested extracted app files."
             }
-
+            & icacls.exe $env:TT_TURNIER_INSTALL_DIRECTORY /grant "${identity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the first standard account read and launch access to the installed app."
+            }
+            & icacls.exe $env:TT_TURNIER_INSTALL_DIRECTORY /grant "${secondIdentity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the second standard account read and launch access to the installed app."
+            }
+            $startMenuShortcutRoots = @(
+              (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"),
+              (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs")
+            ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+            $desktopShortcutRoots = @(
+              (Join-Path $env:USERPROFILE "Desktop"),
+              (Join-Path $env:PUBLIC "Desktop")
+            ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+            $shell = New-Object -ComObject WScript.Shell
+            $findInstallerShortcuts = {
+              param($roots)
+              @(
+                foreach ($root in $roots) {
+                  foreach ($candidate in Get-ChildItem -LiteralPath $root -Filter "*.lnk" -File -Recurse -ErrorAction SilentlyContinue) {
+                    $candidateShortcut = $shell.CreateShortcut($candidate.FullName)
+                    if (
+                      $candidateShortcut.TargetPath -and
+                      [IO.Path]::GetFullPath($candidateShortcut.TargetPath).Equals(
+                        [IO.Path]::GetFullPath($env:TT_TURNIER_APP_PATH),
+                        [StringComparison]::OrdinalIgnoreCase
+                      )
+                    ) {
+                      $candidate
+                    }
+                  }
+                }
+              )
+            }
+            $installerStartMenuShortcuts = @(& $findInstallerShortcuts $startMenuShortcutRoots)
+            $installerDesktopShortcuts = @(& $findInstallerShortcuts $desktopShortcutRoots)
+            if ($installerStartMenuShortcuts.Count -eq 0 -or $installerDesktopShortcuts.Count -eq 0) {
+              throw "The Windows installer did not create both Start Menu and desktop shortcuts targeting the installed app."
+            }
+            $desktopShortcutTemplate = Join-Path $workDirectory "installer-created-desktop-shortcut-template.lnk"
+            $startMenuShortcutTemplate = Join-Path $workDirectory "installer-created-start-menu-shortcut-template.lnk"
+            Copy-Item -LiteralPath $installerDesktopShortcuts[0].FullName -Destination $desktopShortcutTemplate -Force
+            Copy-Item -LiteralPath $installerStartMenuShortcuts[0].FullName -Destination $startMenuShortcutTemplate -Force
+            & icacls.exe $desktopShortcutTemplate /grant "${identity}:R" "${secondIdentity}:R"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant both standard accounts access to the installer-created desktop shortcut template."
+            }
+            & icacls.exe $startMenuShortcutTemplate /grant "${identity}:R" "${secondIdentity}:R"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant both standard accounts access to the installer-created Start Menu shortcut template."
+            }
+            "Verified installer desktop shortcut: $($installerDesktopShortcuts[0].FullName)" | Out-Host
+            "Verified installer Start Menu shortcut: $($installerStartMenuShortcuts[0].FullName)" | Out-Host
             $nodePath = (Get-Command node).Source
             $smokeScriptPath = Join-Path $workDirectory "windows-installer-smoke.mjs"
             Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "artifacts/tt-turnier/scripts/windows-installer-smoke.mjs") -Destination $smokeScriptPath
             $stdoutPath = Join-Path $workDirectory "smoke.stdout.log"
             $stderrPath = Join-Path $workDirectory "smoke.stderr.log"
             $credential = [PSCredential]::new("$env:COMPUTERNAME\$accountName", $password)
+
+            $deniedAccessStdoutPath = Join-Path $workDirectory "denied-access-smoke.stdout.log"
+            $deniedAccessStderrPath = Join-Path $workDirectory "denied-access-smoke.stderr.log"
+            $deniedAccessArguments = '"{0}" --zip-denied-access "{1}" --standard-user' -f $smokeScriptPath, $env:TT_TURNIER_DENIED_ACCESS_ZIP_APP_PATH
+            try {
+              $deniedAccessProcess = Start-Process -FilePath $nodePath -ArgumentList $deniedAccessArguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -Wait -PassThru -RedirectStandardOutput $deniedAccessStdoutPath -RedirectStandardError $deniedAccessStderrPath -ErrorAction Stop
+            } catch {
+              throw "The standard-user ZIP denied-access smoke test could not launch its test process from '$workDirectory': $($_.Exception.Message)"
+            }
+            $deniedAccessOutput = ""
+            if (Test-Path -LiteralPath $deniedAccessStdoutPath) {
+              $deniedAccessOutput += Get-Content -LiteralPath $deniedAccessStdoutPath -Raw
+              Get-Content -LiteralPath $deniedAccessStdoutPath | Out-Host
+            }
+            if (Test-Path -LiteralPath $deniedAccessStderrPath) {
+              $deniedAccessOutput += Get-Content -LiteralPath $deniedAccessStderrPath -Raw
+              Get-Content -LiteralPath $deniedAccessStderrPath | Out-Host
+            }
+            if (
+              $deniedAccessProcess.ExitCode -ne 0 -or
+              $deniedAccessOutput -notmatch "Confirmed expected standard-user ZIP access denial in folder" -or
+              $deniedAccessOutput -notmatch [regex]::Escape($env:TT_TURNIER_DENIED_ACCESS_ZIP_DIRECTORY)
+            ) {
+              throw "The standard-user ZIP access-denial check did not report the inaccessible folder '$env:TT_TURNIER_DENIED_ACCESS_ZIP_DIRECTORY' (exit code $($deniedAccessProcess.ExitCode))."
+            }
 
             $deeplyNestedStdoutPath = Join-Path $workDirectory "deeply-nested-smoke.stdout.log"
             $deeplyNestedStderrPath = Join-Path $workDirectory "deeply-nested-smoke.stderr.log"
@@ -1121,15 +1566,34 @@ jobs:
               throw "The standalone ZIP smoke test failed as a standard user with exit code $($process.ExitCode)."
             }
 
-            $currentZip = @(Get-ChildItem "generated-artifacts/tt-turnier-windows" -Filter "Tischtennis-Turnier-*-x64-*.zip" -File)
-            if ($currentZip.Count -ne 1) {
-              throw "Expected exactly one current Windows ZIP for the repeated replacement checks, found $($currentZip.Count)."
+            $replacementZips = @(Get-ChildItem "generated-artifacts/tt-turnier-windows-repeat" -Filter "Tischtennis-Turnier-repeat-*.zip" -File | Sort-Object Name)
+            if ($replacementZips.Count -ne 2 -or $replacementZips[0].Name -eq $replacementZips[1].Name) {
+              throw "Expected two distinct Windows ZIP builds for repeated replacement checks, found $($replacementZips.Count)."
             }
-            for ($replacement = 1; $replacement -le 2; $replacement++) {
-              Write-Host "Signing out the standard user before repeated ZIP replacement $replacement."
+            $replacementVersionManifestPath = "generated-artifacts/tt-turnier-windows-repeat/Tischtennis-Turnier-repeat-versions.json"
+            if (-not (Test-Path -LiteralPath $replacementVersionManifestPath -PathType Leaf)) {
+              throw "The expected-version manifest for the repeated Windows ZIP archives is missing."
+            }
+            $replacementVersionManifest = Get-Content -LiteralPath $replacementVersionManifestPath -Raw | ConvertFrom-Json
+            if (@($replacementVersionManifest.replacements).Count -ne $replacementZips.Count) {
+              throw "The expected-version manifest does not list each repeated Windows ZIP archive."
+            }
+            for ($replacement = 1; $replacement -le $replacementZips.Count; $replacement++) {
+              $replacementZip = $replacementZips[$replacement - 1]
+              $manifestEntry = @($replacementVersionManifest.replacements | Where-Object { $_.archive -eq $replacementZip.Name })
+              if ($manifestEntry.Count -ne 1 -or [string]::IsNullOrWhiteSpace($manifestEntry[0].version)) {
+                throw "The expected version for ZIP archive '$($replacementZip.Name)' is missing or ambiguous."
+              }
+              $expectedReplacementVersion = [string]$manifestEntry[0].version
+              Write-Host "Signing out the standard user before replacing the same extracted folder with $($replacementZip.Name)."
               Remove-Item -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Recurse -Force
               New-Item -ItemType Directory -Path $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Force | Out-Null
-              [System.IO.Compression.ZipFile]::ExtractToDirectory($currentZip[0].FullName, $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY)
+              [System.IO.Compression.ZipFile]::ExtractToDirectory($replacementZip.FullName, $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY)
+              $replacementApp = @(Get-ChildItem -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Filter "Tischtennis-Turnier.exe" -File -Recurse)
+              if ($replacementApp.Count -ne 1) {
+                throw "ZIP archive '$($replacementZip.Name)' expected version '$expectedReplacementVersion', but extraction produced $($replacementApp.Count) app executables."
+              }
+              Write-Host "Launching ZIP archive '$($replacementZip.Name)' and checking its packaged and running app version against '$expectedReplacementVersion'."
               & icacls.exe $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY /grant "${identity}:(OI)(CI)M" /T /C
               if ($LASTEXITCODE -ne 0) {
                 throw "Could not grant the first standard account permission to use its replacement ZIP app."
@@ -1140,12 +1604,12 @@ jobs:
               }
               & icacls.exe $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY /grant "${unicodeIdentity}:(OI)(CI)RX" /T /C
               if ($LASTEXITCODE -ne 0) {
-                throw "Could not grant the Unicode-profile standard account read access to the replacement ZIP app."
+                throw "Could not grant the Unicode-and-space-profile standard account read access to the replacement ZIP app."
               }
 
               $replacementStdoutPath = Join-Path $workDirectory "replacement-$replacement.stdout.log"
               $replacementStderrPath = Join-Path $workDirectory "replacement-$replacement.stderr.log"
-              $replacementArguments = '"{0}" --zip-existing "{1}" --standard-user' -f $smokeScriptPath, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH
+              $replacementArguments = '"{0}" --zip-existing "{1}" --expected-version "{2}" --archive-name "{3}" --standard-user' -f $smokeScriptPath, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH, $expectedReplacementVersion, $replacementZip.Name
               $replacementProcess = Start-Process -FilePath $nodePath -ArgumentList $replacementArguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -Wait -PassThru -RedirectStandardOutput $replacementStdoutPath -RedirectStandardError $replacementStderrPath
               if (Test-Path -LiteralPath $replacementStdoutPath) {
                 Get-Content -LiteralPath $replacementStdoutPath | Out-Host
@@ -1154,8 +1618,85 @@ jobs:
                 Get-Content -LiteralPath $replacementStderrPath | Out-Host
               }
               if ($replacementProcess.ExitCode -ne 0) {
-                throw "The first standard account could not reopen its data after ZIP replacement $replacement (exit code $($replacementProcess.ExitCode))."
+                throw "ZIP archive '$($replacementZip.Name)' expected version '$expectedReplacementVersion'; its launch or saved-tournament verification failed (exit code $($replacementProcess.ExitCode))."
               }
+            }
+
+            $priorAppBackupDirectory = Join-Path $workDirectory "prior-app-before-failed-zip-replacement"
+            New-Item -ItemType Directory -Path $priorAppBackupDirectory -Force | Out-Null
+            $priorAppDirectory = Split-Path -Parent $env:TT_TURNIER_UPDATED_ZIP_APP_PATH
+            Copy-Item -Path (Join-Path $priorAppDirectory "*") -Destination $priorAppBackupDirectory -Recurse -Force
+            & icacls.exe $priorAppBackupDirectory /grant "${identity}:(OI)(CI)M" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the first standard account access to the prior ZIP app backup."
+            }
+
+            $failedReplacementZipName = "Tischtennis-Turnier-failed-replacement.zip"
+            $failedReplacementZipPath = Join-Path $workDirectory $failedReplacementZipName
+            $sourceArchive = [System.IO.Compression.ZipFile]::OpenRead($replacementZips[-1].FullName)
+            $failedArchive = $null
+            try {
+              $executableEntries = @($sourceArchive.Entries | Where-Object { $_.FullName -match '(^|/)Tischtennis-Turnier\.exe$' })
+              if ($executableEntries.Count -ne 1) {
+                throw "Could not create the failed-launch scenario because $($replacementZips[-1].Name) contains $($executableEntries.Count) app executables."
+              }
+              $failedArchive = [System.IO.Compression.ZipFile]::Open(
+                $failedReplacementZipPath,
+                [System.IO.Compression.ZipArchiveMode]::Create
+              )
+              foreach ($entry in $sourceArchive.Entries) {
+                $replacementEntry = $failedArchive.CreateEntry(
+                  $entry.FullName,
+                  [System.IO.Compression.CompressionLevel]::Optimal
+                )
+                $replacementStream = $replacementEntry.Open()
+                try {
+                  if ($entry.FullName -eq $executableEntries[0].FullName) {
+                    $invalidExecutable = [System.Text.Encoding]::UTF8.GetBytes("This file intentionally is not a Windows executable.")
+                    $replacementStream.Write($invalidExecutable, 0, $invalidExecutable.Length)
+                  } else {
+                    $sourceStream = $entry.Open()
+                    try {
+                      $sourceStream.CopyTo($replacementStream)
+                    } finally {
+                      $sourceStream.Dispose()
+                    }
+                  }
+                } finally {
+                  $replacementStream.Dispose()
+                }
+              }
+            } finally {
+              if ($failedArchive) {
+                $failedArchive.Dispose()
+              }
+              $sourceArchive.Dispose()
+            }
+            [System.IO.Compression.ZipFile]::ExtractToDirectory(
+              $failedReplacementZipPath,
+              $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY,
+              $true
+            )
+            $failedReplacementApp = @(Get-ChildItem -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Filter "Tischtennis-Turnier.exe" -File -Recurse)
+            if ($failedReplacementApp.Count -ne 1) {
+              throw "The intentionally broken ZIP archive '$failedReplacementZipName' did not replace the executable in the existing extracted folder."
+            }
+            & icacls.exe $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY /grant "${identity}:(OI)(CI)M" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the first standard account permission to test the failed ZIP replacement."
+            }
+            $failedReplacementStdoutPath = Join-Path $workDirectory "failed-replacement.stdout.log"
+            $failedReplacementStderrPath = Join-Path $workDirectory "failed-replacement.stderr.log"
+            $failedReplacementArguments = '"{0}" --zip-failed-replacement "{1}" "{2}" --expected-version "{3}" --archive-name "{4}" --standard-user' -f $smokeScriptPath, $failedReplacementApp[0].FullName, $priorAppBackupDirectory, $expectedReplacementVersion, $failedReplacementZipName
+            $failedReplacementProcess = Start-Process -FilePath $nodePath -ArgumentList $failedReplacementArguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -Wait -PassThru -RedirectStandardOutput $failedReplacementStdoutPath -RedirectStandardError $failedReplacementStderrPath
+            if (Test-Path -LiteralPath $failedReplacementStdoutPath) {
+              Get-Content -LiteralPath $failedReplacementStdoutPath | Out-Host
+            }
+            if (Test-Path -LiteralPath $failedReplacementStderrPath) {
+              Get-Content -LiteralPath $failedReplacementStderrPath | Out-Host
+            }
+            if ($failedReplacementProcess.ExitCode -ne 0) {
+              throw "The prior app could not be restored in the extracted folder after '$failedReplacementZipName' failed to launch (exit code $($failedReplacementProcess.ExitCode))."
             }
 
             $unicodeStdoutPath = Join-Path $workDirectory "unicode-path-smoke.stdout.log"
@@ -1175,10 +1716,56 @@ jobs:
 
             $unicodeSmokeScriptPath = Join-Path $unicodeWorkDirectory "windows-installer-smoke.mjs"
             Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "artifacts/tt-turnier/scripts/windows-installer-smoke.mjs") -Destination $unicodeSmokeScriptPath
+            $unicodeUpdateStdoutPath = Join-Path $unicodeWorkDirectory "unicode-path-update.stdout.log"
+            $unicodeUpdateStderrPath = Join-Path $unicodeWorkDirectory "unicode-path-update.stderr.log"
+            $unicodeCredential = [PSCredential]::new("$env:COMPUTERNAME\$unicodeAccountName", $unicodePassword)
+            $unicodeUpdateArguments = '"{0}" --unicode-zip-update "{1}" "{2}" --second-updated-app "{3}" --standard-user --unicode-profile --profile-with-spaces' -f $unicodeSmokeScriptPath, $env:TT_TURNIER_UNICODE_UPDATE_OLD_ZIP_APP_PATH, $env:TT_TURNIER_UNICODE_REPLACEMENT_ZIP_APP_PATH, $env:TT_TURNIER_UNICODE_SECOND_REPLACEMENT_ZIP_APP_PATH
+            $unicodeUpdateProcess = Start-Process -FilePath $nodePath -ArgumentList $unicodeUpdateArguments -Credential $unicodeCredential -LoadUserProfile -WorkingDirectory $unicodeWorkDirectory -Wait -PassThru -RedirectStandardOutput $unicodeUpdateStdoutPath -RedirectStandardError $unicodeUpdateStderrPath
+
+            if (Test-Path -LiteralPath $unicodeUpdateStdoutPath) {
+              Get-Content -LiteralPath $unicodeUpdateStdoutPath | Out-Host
+            }
+            if (Test-Path -LiteralPath $unicodeUpdateStderrPath) {
+              Get-Content -LiteralPath $unicodeUpdateStderrPath | Out-Host
+            }
+            if ($unicodeUpdateProcess.ExitCode -ne 0) {
+              throw "The tournament, schedule, or result did not survive two successive ZIP updates from separate Unicode-named folders as the same standard user (exit code $($unicodeUpdateProcess.ExitCode))."
+            }
+
+            $profile = $null
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              $profile = Get-CimInstance -ClassName Win32_UserProfile |
+                Where-Object { $_.SID -eq $unicodeUser.SID }
+              if ($profile -and -not $profile.Loaded) {
+                break
+              }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $profile) {
+              throw "Windows did not retain a profile record after the Unicode ZIP replacement check ended."
+            }
+            if ($profile.Loaded) {
+              throw "Windows did not unload the standard user's profile after the successive Unicode ZIP updates."
+            }
+            Write-Host "Windows unloaded the standard user's profile after both successive Unicode ZIP updates."
+
+            $unicodeReloadStdoutPath = Join-Path $unicodeWorkDirectory "unicode-update-profile-reload.stdout.log"
+            $unicodeReloadStderrPath = Join-Path $unicodeWorkDirectory "unicode-update-profile-reload.stderr.log"
+            $unicodeReloadArguments = '"{0}" --unicode-zip-update-resume "{1}" --standard-user' -f $unicodeSmokeScriptPath, $env:TT_TURNIER_UNICODE_SECOND_REPLACEMENT_ZIP_APP_PATH
+            $unicodeReloadProcess = Start-Process -FilePath $nodePath -ArgumentList $unicodeReloadArguments -Credential $unicodeCredential -LoadUserProfile -WorkingDirectory $unicodeWorkDirectory -Wait -PassThru -RedirectStandardOutput $unicodeReloadStdoutPath -RedirectStandardError $unicodeReloadStderrPath
+            if (Test-Path -LiteralPath $unicodeReloadStdoutPath) {
+              Get-Content -LiteralPath $unicodeReloadStdoutPath | Out-Host
+            }
+            if (Test-Path -LiteralPath $unicodeReloadStderrPath) {
+              Get-Content -LiteralPath $unicodeReloadStderrPath | Out-Host
+            }
+            if ($unicodeReloadProcess.ExitCode -ne 0) {
+              throw "The tournament, schedule, or completed result did not survive signing out and reloading the standard user's profile after the Unicode ZIP updates (exit code $($unicodeReloadProcess.ExitCode))."
+            }
+
             $unicodeProfileStdoutPath = Join-Path $unicodeWorkDirectory "unicode-profile-smoke.stdout.log"
             $unicodeProfileStderrPath = Join-Path $unicodeWorkDirectory "unicode-profile-smoke.stderr.log"
-            $unicodeCredential = [PSCredential]::new("$env:COMPUTERNAME\$unicodeAccountName", $unicodePassword)
-            $unicodeProfileArguments = '"{0}" --zip "{1}" --standard-user --unicode-profile' -f $unicodeSmokeScriptPath, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH
+            $unicodeProfileArguments = '"{0}" --zip "{1}" --standard-user --unicode-profile --profile-with-spaces' -f $unicodeSmokeScriptPath, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH
             $unicodeProfileProcess = Start-Process -FilePath $nodePath -ArgumentList $unicodeProfileArguments -Credential $unicodeCredential -LoadUserProfile -WorkingDirectory $unicodeWorkDirectory -Wait -PassThru -RedirectStandardOutput $unicodeProfileStdoutPath -RedirectStandardError $unicodeProfileStderrPath
 
             if (Test-Path -LiteralPath $unicodeProfileStdoutPath) {
@@ -1188,7 +1775,66 @@ jobs:
               Get-Content -LiteralPath $unicodeProfileStderrPath | Out-Host
             }
             if ($unicodeProfileProcess.ExitCode -ne 0) {
-              throw "The standalone ZIP smoke test failed from a Unicode Windows user profile as a standard user with exit code $($unicodeProfileProcess.ExitCode)."
+              throw "The standalone ZIP smoke test failed from a Japanese Windows user profile as a standard user with exit code $($unicodeProfileProcess.ExitCode)."
+            }
+
+            $zipProfileSaveStdoutPath = Join-Path $unicodeWorkDirectory "zip-profile-session-save.stdout.log"
+            $zipProfileSaveStderrPath = Join-Path $unicodeWorkDirectory "zip-profile-session-save.stderr.log"
+            $zipProfileSaveArguments = '"{0}" --windows-session-save "{1}" --standard-user --unicode-profile' -f $unicodeSmokeScriptPath, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH
+            $zipProfileSaveProcess = Start-Process -FilePath $nodePath -ArgumentList $zipProfileSaveArguments -Credential $unicodeCredential -LoadUserProfile -WorkingDirectory $unicodeWorkDirectory -Wait -PassThru -RedirectStandardOutput $zipProfileSaveStdoutPath -RedirectStandardError $zipProfileSaveStderrPath
+            if (Test-Path -LiteralPath $zipProfileSaveStdoutPath) {
+              Get-Content -LiteralPath $zipProfileSaveStdoutPath | Out-Host
+            }
+            if (Test-Path -LiteralPath $zipProfileSaveStderrPath) {
+              Get-Content -LiteralPath $zipProfileSaveStderrPath | Out-Host
+            }
+            if ($zipProfileSaveProcess.ExitCode -ne 0) {
+              throw "The Japanese-profile ZIP save check failed with exit code $($zipProfileSaveProcess.ExitCode)."
+            }
+
+            $zipProfile = $null
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              $zipProfile = Get-CimInstance -ClassName Win32_UserProfile |
+                Where-Object { $_.SID -eq $unicodeUser.SID }
+              if ($zipProfile -and -not $zipProfile.Loaded) {
+                break
+              }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $zipProfile) {
+              throw "Windows did not retain a profile record after the Japanese-profile ZIP save session ended."
+            }
+            if ($zipProfile.Loaded) {
+              throw "Windows did not unload the Japanese profile after the ZIP app saved the tournament."
+            }
+            Write-Host "Windows unloaded the Japanese standard-user profile after the ZIP app saved the tournament and match result."
+
+            $zipProfileResumeStdoutPath = Join-Path $unicodeWorkDirectory "zip-profile-session-resume.stdout.log"
+            $zipProfileResumeStderrPath = Join-Path $unicodeWorkDirectory "zip-profile-session-resume.stderr.log"
+            $zipProfileResumeArguments = '"{0}" --windows-session-resume "{1}" --standard-user --unicode-profile' -f $unicodeSmokeScriptPath, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH
+            $zipProfileResumeProcess = Start-Process -FilePath $nodePath -ArgumentList $zipProfileResumeArguments -Credential $unicodeCredential -LoadUserProfile -WorkingDirectory $unicodeWorkDirectory -Wait -PassThru -RedirectStandardOutput $zipProfileResumeStdoutPath -RedirectStandardError $zipProfileResumeStderrPath
+            if (Test-Path -LiteralPath $zipProfileResumeStdoutPath) {
+              Get-Content -LiteralPath $zipProfileResumeStdoutPath | Out-Host
+            }
+            if (Test-Path -LiteralPath $zipProfileResumeStderrPath) {
+              Get-Content -LiteralPath $zipProfileResumeStderrPath | Out-Host
+            }
+            if ($zipProfileResumeProcess.ExitCode -ne 0) {
+              throw "The Japanese-profile ZIP resume check failed with exit code $($zipProfileResumeProcess.ExitCode)."
+            }
+
+            $unicodeStorageStdoutPath = Join-Path $workDirectory "unicode-storage-smoke.stdout.log"
+            $unicodeStorageStderrPath = Join-Path $workDirectory "unicode-storage-smoke.stderr.log"
+            $unicodeStorageArguments = '"{0}" --zip-unicode-storage "{1}" --standard-user' -f $smokeScriptPath, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH
+            $unicodeStorageProcess = Start-Process -FilePath $nodePath -ArgumentList $unicodeStorageArguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -Wait -PassThru -RedirectStandardOutput $unicodeStorageStdoutPath -RedirectStandardError $unicodeStorageStderrPath
+            if (Test-Path -LiteralPath $unicodeStorageStdoutPath) {
+              Get-Content -LiteralPath $unicodeStorageStdoutPath | Out-Host
+            }
+            if (Test-Path -LiteralPath $unicodeStorageStderrPath) {
+              Get-Content -LiteralPath $unicodeStorageStderrPath | Out-Host
+            }
+            if ($unicodeStorageProcess.ExitCode -ne 0) {
+              throw "The ZIP tournament-name round-trip or failed profile-write check failed as a standard user with exit code $($unicodeStorageProcess.ExitCode)."
             }
 
             $secondSmokeScriptPath = Join-Path $secondWorkDirectory "windows-installer-smoke.mjs"
@@ -1209,6 +1855,56 @@ jobs:
               throw "The standalone ZIP account-isolation smoke test failed as a second standard user with exit code $($secondProcess.ExitCode)."
             }
 
+            foreach ($replacementZip in $replacementZips) {
+              Write-Host "Replacing the shared ZIP app after both accounts saved, then verifying both profiles with $($replacementZip.Name)."
+              Remove-Item -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Recurse -Force
+              New-Item -ItemType Directory -Path $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Force | Out-Null
+              [System.IO.Compression.ZipFile]::ExtractToDirectory($replacementZip.FullName, $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY)
+              $replacementApp = @(Get-ChildItem -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Filter "Tischtennis-Turnier.exe" -File -Recurse)
+              if ($replacementApp.Count -ne 1) {
+                throw "ZIP archive '$($replacementZip.Name)' did not produce exactly one app executable after both accounts saved."
+              }
+              & icacls.exe $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY /grant "${identity}:(OI)(CI)M" /T /C
+              if ($LASTEXITCODE -ne 0) {
+                throw "Could not grant the first standard account permission to use '$($replacementZip.Name)'."
+              }
+              & icacls.exe $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY /grant "${secondIdentity}:(OI)(CI)RX" /T /C
+              if ($LASTEXITCODE -ne 0) {
+                throw "Could not grant the second standard account read access to '$($replacementZip.Name)'."
+              }
+
+              foreach ($accountCheck in @(
+                @{
+                  Name = "first"
+                  Credential = $credential
+                  Script = $smokeScriptPath
+                  WorkDirectory = $workDirectory
+                  Mode = "--zip-return"
+                },
+                @{
+                  Name = "second"
+                  Credential = $secondCredential
+                  Script = $secondSmokeScriptPath
+                  WorkDirectory = $secondWorkDirectory
+                  Mode = "--zip-second-return"
+                }
+              )) {
+                $replacementCheckStdoutPath = Join-Path $accountCheck.WorkDirectory "$($accountCheck.Name)-$($replacementZip.BaseName).stdout.log"
+                $replacementCheckStderrPath = Join-Path $accountCheck.WorkDirectory "$($accountCheck.Name)-$($replacementZip.BaseName).stderr.log"
+                $replacementCheckArguments = '"{0}" {1} "{2}" --standard-user' -f $accountCheck.Script, $accountCheck.Mode, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH
+                $replacementCheckProcess = Start-Process -FilePath $nodePath -ArgumentList $replacementCheckArguments -Credential $accountCheck.Credential -LoadUserProfile -WorkingDirectory $accountCheck.WorkDirectory -Wait -PassThru -RedirectStandardOutput $replacementCheckStdoutPath -RedirectStandardError $replacementCheckStderrPath
+                if (Test-Path -LiteralPath $replacementCheckStdoutPath) {
+                  Get-Content -LiteralPath $replacementCheckStdoutPath | Out-Host
+                }
+                if (Test-Path -LiteralPath $replacementCheckStderrPath) {
+                  Get-Content -LiteralPath $replacementCheckStderrPath | Out-Host
+                }
+                if ($replacementCheckProcess.ExitCode -ne 0) {
+                  throw "The $($accountCheck.Name) standard account lost tournament isolation or exported an invalid backup after '$($replacementZip.Name)' (exit code $($replacementCheckProcess.ExitCode))."
+                }
+              }
+            }
+
             Write-Host "Signing out the second standard user before verifying its tournament after another ZIP replacement."
             Remove-Item -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Recurse -Force
             New-Item -ItemType Directory -Path $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Force | Out-Null
@@ -1223,7 +1919,7 @@ jobs:
             }
             & icacls.exe $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY /grant "${unicodeIdentity}:(OI)(CI)RX" /T /C
             if ($LASTEXITCODE -ne 0) {
-              throw "Could not grant the Unicode-profile standard account read access to the replacement ZIP app."
+              throw "Could not grant the Unicode-and-space-profile standard account read access to the replacement ZIP app."
             }
             $secondReturnStdoutPath = Join-Path $secondWorkDirectory "return-after-replacement.stdout.log"
             $secondReturnStderrPath = Join-Path $secondWorkDirectory "return-after-replacement.stderr.log"
@@ -1252,24 +1948,286 @@ jobs:
             if ($returnProcess.ExitCode -ne 0) {
               throw "The first standard account could not confirm its own data remained isolated after the second account signed in (exit code $($returnProcess.ExitCode))."
             }
+
+            New-Item -ItemType Directory -Path $privacyWorkDirectory -Force | Out-Null
+            & icacls.exe $privacyWorkDirectory /grant "${identity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the first standard account access to the concurrent privacy-test barrier."
+            }
+            & icacls.exe $privacyWorkDirectory /grant "${secondIdentity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the second standard account access to the concurrent privacy-test barrier."
+            }
+
+            $firstPrivacyStdoutPath = Join-Path $workDirectory "concurrent-privacy.stdout.log"
+            $firstPrivacyStderrPath = Join-Path $workDirectory "concurrent-privacy.stderr.log"
+            $firstPrivacyArguments = '"{0}" --installed-concurrent-privacy "{1}" first "{2}" --standard-user --shortcut-privacy "{3}" --start-menu-shortcut-template "{4}"' -f $smokeScriptPath, $env:TT_TURNIER_APP_PATH, $privacyWorkDirectory, $desktopShortcutTemplate, $startMenuShortcutTemplate
+            $firstPrivacyProcess = Start-Process -FilePath $nodePath -ArgumentList $firstPrivacyArguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -PassThru -RedirectStandardOutput $firstPrivacyStdoutPath -RedirectStandardError $firstPrivacyStderrPath
+            $privacyProcesses += $firstPrivacyProcess
+
+            $secondPrivacyStdoutPath = Join-Path $secondWorkDirectory "concurrent-privacy.stdout.log"
+            $secondPrivacyStderrPath = Join-Path $secondWorkDirectory "concurrent-privacy.stderr.log"
+            $secondPrivacyArguments = '"{0}" --installed-concurrent-privacy "{1}" second "{2}" --standard-user --shortcut-privacy "{3}" --start-menu-shortcut-template "{4}"' -f $secondSmokeScriptPath, $env:TT_TURNIER_APP_PATH, $privacyWorkDirectory, $desktopShortcutTemplate, $startMenuShortcutTemplate
+            $secondPrivacyProcess = Start-Process -FilePath $nodePath -ArgumentList $secondPrivacyArguments -Credential $secondCredential -LoadUserProfile -WorkingDirectory $secondWorkDirectory -PassThru -RedirectStandardOutput $secondPrivacyStdoutPath -RedirectStandardError $secondPrivacyStderrPath
+            $privacyProcesses += $secondPrivacyProcess
+
+            Wait-ConcurrentPrivacyPair $firstPrivacyProcess $secondPrivacyProcess $privacyWorkDirectory "installed-app"
+
+            foreach ($logPath in @($firstPrivacyStdoutPath, $secondPrivacyStdoutPath, $firstPrivacyStderrPath, $secondPrivacyStderrPath)) {
+              if (Test-Path -LiteralPath $logPath) {
+                Get-Content -LiteralPath $logPath | Out-Host
+              }
+            }
+            if ($firstPrivacyProcess.ExitCode -ne 0 -or $secondPrivacyProcess.ExitCode -ne 0) {
+              Stop-ConcurrentPrivacyAppProcesses
+              throw "The simultaneous installed-app privacy check failed (first account exit code $($firstPrivacyProcess.ExitCode), second account exit code $($secondPrivacyProcess.ExitCode))."
+            }
+
+            New-Item -ItemType Directory -Path $zipPrivacyWorkDirectory -Force | Out-Null
+            & icacls.exe $zipPrivacyWorkDirectory /grant "${identity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the first standard account access to the portable-ZIP privacy barrier."
+            }
+            & icacls.exe $zipPrivacyWorkDirectory /grant "${secondIdentity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the second standard account access to the portable-ZIP privacy barrier."
+            }
+
+            $firstZipPrivacyStdoutPath = Join-Path $workDirectory "concurrent-zip-privacy.stdout.log"
+            $firstZipPrivacyStderrPath = Join-Path $workDirectory "concurrent-zip-privacy.stderr.log"
+            $firstZipPrivacyArguments = '"{0}" --zip-concurrent-privacy "{1}" first "{2}" --standard-user' -f $smokeScriptPath, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH, $zipPrivacyWorkDirectory
+            $firstZipPrivacyProcess = Start-Process -FilePath $nodePath -ArgumentList $firstZipPrivacyArguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -PassThru -RedirectStandardOutput $firstZipPrivacyStdoutPath -RedirectStandardError $firstZipPrivacyStderrPath
+            $privacyProcesses += $firstZipPrivacyProcess
+
+            $secondZipPrivacyStdoutPath = Join-Path $secondWorkDirectory "concurrent-zip-privacy.stdout.log"
+            $secondZipPrivacyStderrPath = Join-Path $secondWorkDirectory "concurrent-zip-privacy.stderr.log"
+            $secondZipPrivacyArguments = '"{0}" --zip-concurrent-privacy "{1}" second "{2}" --standard-user' -f $secondSmokeScriptPath, $env:TT_TURNIER_UPDATED_ZIP_APP_PATH, $zipPrivacyWorkDirectory
+            $secondZipPrivacyProcess = Start-Process -FilePath $nodePath -ArgumentList $secondZipPrivacyArguments -Credential $secondCredential -LoadUserProfile -WorkingDirectory $secondWorkDirectory -PassThru -RedirectStandardOutput $secondZipPrivacyStdoutPath -RedirectStandardError $secondZipPrivacyStderrPath
+            $privacyProcesses += $secondZipPrivacyProcess
+
+            Wait-ConcurrentPrivacyPair $firstZipPrivacyProcess $secondZipPrivacyProcess $zipPrivacyWorkDirectory "portable-ZIP"
+
+            foreach ($logPath in @($firstZipPrivacyStdoutPath, $secondZipPrivacyStdoutPath, $firstZipPrivacyStderrPath, $secondZipPrivacyStderrPath)) {
+              if (Test-Path -LiteralPath $logPath) {
+                Get-Content -LiteralPath $logPath | Out-Host
+              }
+            }
+            if ($firstZipPrivacyProcess.ExitCode -ne 0 -or $secondZipPrivacyProcess.ExitCode -ne 0) {
+              Stop-ConcurrentPrivacyAppProcesses
+              throw "The simultaneous portable-ZIP privacy check failed (first account exit code $($firstZipPrivacyProcess.ExitCode), second account exit code $($secondZipPrivacyProcess.ExitCode))."
+            }
+
+            New-Item -ItemType Directory -Path $unicodePathZipPrivacyWorkDirectory -Force | Out-Null
+            & icacls.exe $unicodePathZipPrivacyWorkDirectory /grant "${identity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the first standard account access to the Unicode-path portable-ZIP privacy barrier."
+            }
+            & icacls.exe $unicodePathZipPrivacyWorkDirectory /grant "${secondIdentity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the second standard account access to the Unicode-path portable-ZIP privacy barrier."
+            }
+
+            $firstUnicodePathZipPrivacyStdoutPath = Join-Path $workDirectory "concurrent-unicode-path-zip-privacy.stdout.log"
+            $firstUnicodePathZipPrivacyStderrPath = Join-Path $workDirectory "concurrent-unicode-path-zip-privacy.stderr.log"
+            $firstUnicodePathZipPrivacyArguments = '"{0}" --zip-concurrent-privacy "{1}" first "{2}" --standard-user' -f $smokeScriptPath, $env:TT_TURNIER_FIRST_PRIVACY_UNICODE_ZIP_APP_PATH, $unicodePathZipPrivacyWorkDirectory
+            $firstUnicodePathZipPrivacyProcess = Start-Process -FilePath $nodePath -ArgumentList $firstUnicodePathZipPrivacyArguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -PassThru -RedirectStandardOutput $firstUnicodePathZipPrivacyStdoutPath -RedirectStandardError $firstUnicodePathZipPrivacyStderrPath
+            $privacyProcesses += $firstUnicodePathZipPrivacyProcess
+
+            $secondUnicodePathZipPrivacyStdoutPath = Join-Path $secondWorkDirectory "concurrent-unicode-path-zip-privacy.stdout.log"
+            $secondUnicodePathZipPrivacyStderrPath = Join-Path $secondWorkDirectory "concurrent-unicode-path-zip-privacy.stderr.log"
+            $secondUnicodePathZipPrivacyArguments = '"{0}" --zip-concurrent-privacy "{1}" second "{2}" --standard-user' -f $secondSmokeScriptPath, $env:TT_TURNIER_SECOND_PRIVACY_UNICODE_ZIP_APP_PATH, $unicodePathZipPrivacyWorkDirectory
+            $secondUnicodePathZipPrivacyProcess = Start-Process -FilePath $nodePath -ArgumentList $secondUnicodePathZipPrivacyArguments -Credential $secondCredential -LoadUserProfile -WorkingDirectory $secondWorkDirectory -PassThru -RedirectStandardOutput $secondUnicodePathZipPrivacyStdoutPath -RedirectStandardError $secondUnicodePathZipPrivacyStderrPath
+            $privacyProcesses += $secondUnicodePathZipPrivacyProcess
+
+            Wait-ConcurrentPrivacyPair $firstUnicodePathZipPrivacyProcess $secondUnicodePathZipPrivacyProcess $unicodePathZipPrivacyWorkDirectory "simultaneous Unicode-path portable-ZIP"
+
+            foreach ($logPath in @($firstUnicodePathZipPrivacyStdoutPath, $secondUnicodePathZipPrivacyStdoutPath, $firstUnicodePathZipPrivacyStderrPath, $secondUnicodePathZipPrivacyStderrPath)) {
+              if (Test-Path -LiteralPath $logPath) {
+                Get-Content -LiteralPath $logPath | Out-Host
+              }
+            }
+            if ($firstUnicodePathZipPrivacyProcess.ExitCode -ne 0 -or $secondUnicodePathZipPrivacyProcess.ExitCode -ne 0) {
+              Stop-ConcurrentPrivacyAppProcesses
+              throw "The simultaneous portable-ZIP privacy check from accented and Japanese folders failed (first account exit code $($firstUnicodePathZipPrivacyProcess.ExitCode), second account exit code $($secondUnicodePathZipPrivacyProcess.ExitCode))."
+            }
+
+            New-Item -ItemType Directory -Path $unicodeZipPrivacyWorkDirectory -Force | Out-Null
+            & icacls.exe $unicodeZipPrivacyWorkDirectory /grant "${identity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the first standard account access to the Unicode ZIP restart barrier."
+            }
+            & icacls.exe $unicodeZipPrivacyWorkDirectory /grant "${secondIdentity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the second standard account access to the Unicode ZIP restart barrier."
+            }
+
+            $firstUnicodeZipPrivacyStdoutPath = Join-Path $workDirectory "concurrent-unicode-zip-resume.stdout.log"
+            $firstUnicodeZipPrivacyStderrPath = Join-Path $workDirectory "concurrent-unicode-zip-resume.stderr.log"
+            $firstUnicodeZipPrivacyArguments = '"{0}" --zip-concurrent-privacy-resume "{1}" first "{2}" --standard-user' -f $smokeScriptPath, $env:TT_TURNIER_FIRST_PRIVACY_UNICODE_ZIP_APP_PATH, $unicodeZipPrivacyWorkDirectory
+            $firstUnicodeZipPrivacyProcess = Start-Process -FilePath $nodePath -ArgumentList $firstUnicodeZipPrivacyArguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -PassThru -RedirectStandardOutput $firstUnicodeZipPrivacyStdoutPath -RedirectStandardError $firstUnicodeZipPrivacyStderrPath
+            $privacyProcesses += $firstUnicodeZipPrivacyProcess
+
+            $secondUnicodeZipPrivacyStdoutPath = Join-Path $secondWorkDirectory "concurrent-unicode-zip-resume.stdout.log"
+            $secondUnicodeZipPrivacyStderrPath = Join-Path $secondWorkDirectory "concurrent-unicode-zip-resume.stderr.log"
+            $secondUnicodeZipPrivacyArguments = '"{0}" --zip-concurrent-privacy-resume "{1}" second "{2}" --standard-user' -f $secondSmokeScriptPath, $env:TT_TURNIER_SECOND_PRIVACY_UNICODE_ZIP_APP_PATH, $unicodeZipPrivacyWorkDirectory
+            $secondUnicodeZipPrivacyProcess = Start-Process -FilePath $nodePath -ArgumentList $secondUnicodeZipPrivacyArguments -Credential $secondCredential -LoadUserProfile -WorkingDirectory $secondWorkDirectory -PassThru -RedirectStandardOutput $secondUnicodeZipPrivacyStdoutPath -RedirectStandardError $secondUnicodeZipPrivacyStderrPath
+            $privacyProcesses += $secondUnicodeZipPrivacyProcess
+
+            Wait-ConcurrentPrivacyPair $firstUnicodeZipPrivacyProcess $secondUnicodeZipPrivacyProcess $unicodeZipPrivacyWorkDirectory "reopened Unicode-folder portable-ZIP"
+
+            foreach ($logPath in @($firstUnicodeZipPrivacyStdoutPath, $secondUnicodeZipPrivacyStdoutPath, $firstUnicodeZipPrivacyStderrPath, $secondUnicodeZipPrivacyStderrPath)) {
+              if (Test-Path -LiteralPath $logPath) {
+                Get-Content -LiteralPath $logPath | Out-Host
+              }
+            }
+            if ($firstUnicodeZipPrivacyProcess.ExitCode -ne 0 -or $secondUnicodeZipPrivacyProcess.ExitCode -ne 0) {
+              Stop-ConcurrentPrivacyAppProcesses
+              throw "The simultaneous portable-ZIP restart privacy check from Unicode-named folders failed (first account exit code $($firstUnicodeZipPrivacyProcess.ExitCode), second account exit code $($secondUnicodeZipPrivacyProcess.ExitCode))."
+            }
           } finally {
-            $password.Dispose()
-            $secondPassword.Dispose()
-            $unicodePassword.Dispose()
+            $cleanupFailures = [System.Collections.Generic.List[string]]::new()
+            foreach ($privacyProcess in $privacyProcesses) {
+              try {
+                $privacyProcess.Refresh()
+                if (-not $privacyProcess.HasExited) {
+                  & taskkill.exe /PID $privacyProcess.Id /T /F | Out-Null
+                  $privacyProcess.Refresh()
+                  if (-not $privacyProcess.HasExited) {
+                    throw "The temporary smoke process $($privacyProcess.Id) remained active after termination."
+                  }
+                }
+              } catch {
+                $cleanupFailures.Add("Could not stop a temporary privacy-test process: $($_.Exception.Message)")
+              }
+            }
+            try {
+              Stop-ConcurrentPrivacyAppProcesses
+            } catch {
+              $cleanupFailures.Add("Could not stop every concurrent privacy-test app process: $($_.Exception.Message)")
+            }
+            foreach ($secretPassword in @($password, $secondPassword, $unicodePassword)) {
+              if ($secretPassword) {
+                try {
+                  $secretPassword.Dispose()
+                } catch {
+                  $cleanupFailures.Add("Could not dispose a temporary account password: $($_.Exception.Message)")
+                }
+              }
+            }
             $passwordText = $null
             $secondPasswordText = $null
             $unicodePasswordText = $null
-            if ($unicodeUser) {
-              Get-CimInstance -ClassName Win32_UserProfile -ErrorAction SilentlyContinue |
-                Where-Object { $_.SID -eq $unicodeUser.SID -and -not $_.Loaded } |
-                Remove-CimInstance -ErrorAction SilentlyContinue
+            foreach ($temporaryAccount in @(
+              @{ Name = $accountName; User = $user; Label = "first standard-user" },
+              @{ Name = $secondAccountName; User = $secondUser; Label = "second standard-user" },
+              @{ Name = $unicodeAccountName; User = $unicodeUser; Label = "Japanese-and-space standard-user" }
+            )) {
+              $temporarySid = if ($temporaryAccount.User) {
+                $temporaryAccount.User.SID.Value
+              } else {
+                try {
+                  $accountForProfile = Get-LocalUser -ErrorAction Stop |
+                    Where-Object { $_.Name -eq $temporaryAccount.Name }
+                  if ($accountForProfile) {
+                    $accountForProfile.SID.Value
+                  }
+                } catch {
+                  $cleanupFailures.Add("Could not resolve the temporary $($temporaryAccount.Label) account before profile cleanup: $($_.Exception.Message)")
+                  $null
+                }
+              }
+              if ($temporarySid) {
+                try {
+                  $temporaryProfiles = @(
+                    Get-CimInstance -ClassName Win32_UserProfile -ErrorAction Stop |
+                      Where-Object { $_.SID -eq $temporarySid }
+                  )
+                  foreach ($temporaryProfile in $temporaryProfiles) {
+                    $temporaryProfilePath = [string]$temporaryProfile.LocalPath
+                    if ($temporaryProfile.Loaded) {
+                      $cleanupFailures.Add("Preserved the loaded temporary $($temporaryAccount.Label) profile and its directory.")
+                      continue
+                    }
+                    $temporaryProfile | Remove-CimInstance -ErrorAction Stop
+                    if (Get-CimInstance -ClassName Win32_UserProfile -ErrorAction Stop |
+                        Where-Object {
+                          $_.SID -eq $temporarySid -and $_.LocalPath -eq $temporaryProfilePath
+                        }) {
+                      throw "Windows retained the temporary $($temporaryAccount.Label) profile record after cleanup."
+                    }
+                    if ($temporaryProfilePath -and (Test-Path -LiteralPath $temporaryProfilePath)) {
+                      Remove-Item -LiteralPath $temporaryProfilePath -Recurse -Force -ErrorAction Stop
+                    }
+                    if ($temporaryProfilePath -and (Test-Path -LiteralPath $temporaryProfilePath)) {
+                      throw "Windows retained the temporary $($temporaryAccount.Label) profile directory after cleanup: $temporaryProfilePath"
+                    }
+                  }
+                  if (Get-CimInstance -ClassName Win32_UserProfile -ErrorAction Stop |
+                      Where-Object { $_.SID -eq $temporarySid -and -not $_.Loaded }) {
+                    throw "Windows retained an unloaded temporary $($temporaryAccount.Label) profile record after cleanup."
+                  }
+                } catch {
+                  $cleanupFailures.Add("Could not remove the temporary $($temporaryAccount.Label) profile: $($_.Exception.Message)")
+                }
+              }
+              try {
+                $existingAccount = Get-LocalUser -ErrorAction Stop |
+                  Where-Object { $_.Name -eq $temporaryAccount.Name }
+                if ($existingAccount) {
+                  Remove-LocalUser -Name $temporaryAccount.Name -ErrorAction Stop
+                }
+                if (Get-LocalUser -ErrorAction Stop |
+                    Where-Object { $_.Name -eq $temporaryAccount.Name }) {
+                  throw "Windows retained the temporary $($temporaryAccount.Label) account after cleanup."
+                }
+              } catch {
+                $cleanupFailures.Add("Could not remove the temporary $($temporaryAccount.Label) account: $($_.Exception.Message)")
+              }
             }
-            Remove-LocalUser -Name $unicodeAccountName -ErrorAction SilentlyContinue
-            Remove-LocalUser -Name $secondAccountName -ErrorAction SilentlyContinue
-            Remove-LocalUser -Name $accountName -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $workDirectory, $secondWorkDirectory, $unicodeWorkDirectory -Recurse -Force -ErrorAction SilentlyContinue
+            $smokeLogDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-windows-smoke-logs"
+            try {
+              New-Item -ItemType Directory -Path $smokeLogDirectory -Force -ErrorAction Stop | Out-Null
+            } catch {
+              $cleanupFailures.Add("Could not prepare the Windows smoke-log directory: $($_.Exception.Message)")
+            }
+            foreach ($sourceDirectory in @($workDirectory, $secondWorkDirectory, $unicodeWorkDirectory)) {
+              try {
+                if (Test-Path -LiteralPath $sourceDirectory -PathType Container) {
+                  $directoryName = Split-Path -Leaf $sourceDirectory
+                  Get-ChildItem -LiteralPath $sourceDirectory -Filter "*.log" -File -Recurse -ErrorAction Stop |
+                    ForEach-Object {
+                      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $smokeLogDirectory "$directoryName-$($_.Name)") -Force -ErrorAction Stop
+                    }
+                }
+              } catch {
+                $cleanupFailures.Add("Could not preserve smoke logs from '$sourceDirectory': $($_.Exception.Message)")
+              }
+            }
+            foreach ($temporaryDirectory in @(
+              $workDirectory,
+              $secondWorkDirectory,
+              $unicodeWorkDirectory,
+              $privacyWorkDirectory,
+              $zipPrivacyWorkDirectory,
+              $unicodePathZipPrivacyWorkDirectory,
+              $unicodeZipPrivacyWorkDirectory
+            )) {
+              try {
+                if (Test-Path -LiteralPath $temporaryDirectory) {
+                  Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force -ErrorAction Stop
+                }
+                if (Test-Path -LiteralPath $temporaryDirectory) {
+                  throw "Windows retained the temporary smoke directory after cleanup."
+                }
+              } catch {
+                $cleanupFailures.Add("Could not remove the temporary smoke directory '$temporaryDirectory': $($_.Exception.Message)")
+              }
+            }
+            if ($cleanupFailures.Count -gt 0) {
+              throw "Temporary Windows smoke cleanup failed: $($cleanupFailures -join ' ')"
+            }
           }
-      - name: Verify tournament data survives a Windows profile restart
+      - name: Verify Japanese-name ZIP tournament survives a Windows profile sign-out
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -1277,21 +2235,21 @@ jobs:
           $passwordText = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
           $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
           $user = $null
-          $workDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-profile-restart-smoke"
+          $workDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-unicode-zip-session-smoke"
           $identity = "$env:COMPUTERNAME\$accountName"
           $profile = $null
 
           try {
-            $user = New-LocalUser -Name $accountName -Password $password -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary profile restart test account"
+            $user = New-LocalUser -Name $accountName -Password $password -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary Unicode ZIP session test account"
             Add-LocalGroupMember -Group (Get-LocalGroup -SID "S-1-5-32-545") -Member $user
             New-Item -ItemType Directory -Path $workDirectory -Force | Out-Null
             & icacls.exe $workDirectory /grant "${identity}:(OI)(CI)M"
             if ($LASTEXITCODE -ne 0) {
               throw "Could not grant the temporary Windows account access to its smoke-test logs."
             }
-            & icacls.exe $env:TT_TURNIER_INSTALL_DIRECTORY /grant "${identity}:(OI)(CI)RX" /T /C
+            & icacls.exe $env:TT_TURNIER_UNICODE_ZIP_DIRECTORY /grant "${identity}:(OI)(CI)RX" /T /C
             if ($LASTEXITCODE -ne 0) {
-              throw "Could not grant the temporary Windows account read access to the installed app."
+              throw "Could not grant the temporary Windows account read access to the Unicode-folder ZIP app."
             }
 
             $nodePath = (Get-Command node).Source
@@ -1301,7 +2259,7 @@ jobs:
               param($mode, $label)
               $stdoutPath = Join-Path $workDirectory "$label.stdout.log"
               $stderrPath = Join-Path $workDirectory "$label.stderr.log"
-              $arguments = '"{0}" {1} "{2}" --standard-user' -f $smokeScriptPath, $mode, $env:TT_TURNIER_APP_PATH
+              $arguments = '"{0}" {1} "{2}" --standard-user' -f $smokeScriptPath, $mode, $env:TT_TURNIER_UNICODE_ZIP_APP_PATH
               $process = Start-Process -FilePath $nodePath -ArgumentList $arguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
               if (Test-Path -LiteralPath $stdoutPath) {
                 Get-Content -LiteralPath $stdoutPath | Out-Host
@@ -1310,7 +2268,150 @@ jobs:
                 Get-Content -LiteralPath $stderrPath | Out-Host
               }
               if ($process.ExitCode -ne 0) {
-                throw "The Windows profile restart $label check failed with exit code $($process.ExitCode)."
+                throw "The Unicode-folder ZIP $label check failed with exit code $($process.ExitCode)."
+              }
+            }
+
+            & $runSessionCheck "--unicode-zip-session-save" "save"
+
+            $profile = $null
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              $profile = Get-CimInstance -ClassName Win32_UserProfile |
+                Where-Object { $_.SID -eq $user.SID }
+              if ($profile -and -not $profile.Loaded) {
+                break
+              }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $profile) {
+              throw "Windows did not retain a profile record after the Unicode-folder ZIP save session ended."
+            }
+            if ($profile.Loaded) {
+              throw "Windows did not unload the temporary account profile after the Unicode-folder ZIP save session ended."
+            }
+            Write-Host "Windows unloaded the standard user's profile after the Unicode-folder ZIP app saved the tournament."
+
+            & $runSessionCheck "--unicode-zip-session-resume" "resume"
+          } finally {
+            $password.Dispose()
+            $passwordText = $null
+            if ($user) {
+              Get-CimInstance -ClassName Win32_UserProfile -ErrorAction SilentlyContinue |
+                Where-Object { $_.SID -eq $user.SID -and -not $_.Loaded } |
+                Remove-CimInstance -ErrorAction SilentlyContinue
+              Remove-LocalUser -Name $accountName -ErrorAction SilentlyContinue
+            }
+            $smokeLogDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-windows-smoke-logs"
+            New-Item -ItemType Directory -Path $smokeLogDirectory -Force | Out-Null
+            if (Test-Path -LiteralPath $workDirectory -PathType Container) {
+              Get-ChildItem -LiteralPath $workDirectory -Filter "*.log" -File -Recurse |
+                ForEach-Object {
+                  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $smokeLogDirectory "$((Split-Path -Leaf $workDirectory))-$($_.Name)") -Force -ErrorAction SilentlyContinue
+                }
+            }
+            Remove-Item -LiteralPath $workDirectory -Recurse -Force -ErrorAction SilentlyContinue
+          }
+      - name: Show a storage error for a damaged installed tournament snapshot
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $accountName = "ttcorrupt-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+          $passwordText = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+          $user = $null
+          $workDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-corrupt-snapshot-smoke"
+          $identity = "$env:COMPUTERNAME\$accountName"
+
+          try {
+            $user = New-LocalUser -Name $accountName -Password $password -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary damaged-snapshot test account"
+            Add-LocalGroupMember -Group (Get-LocalGroup -SID "S-1-5-32-545") -Member $user
+            New-Item -ItemType Directory -Path $workDirectory -Force | Out-Null
+            & icacls.exe $workDirectory /grant "${identity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the temporary account access to its smoke-test logs."
+            }
+            & icacls.exe $env:TT_TURNIER_INSTALL_DIRECTORY /grant "${identity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the temporary account read access to the installed app."
+            }
+
+            $nodePath = (Get-Command node).Source
+            $smokeScriptPath = Join-Path $env:GITHUB_WORKSPACE "artifacts/tt-turnier/scripts/windows-installer-smoke.mjs"
+            $stdoutPath = Join-Path $workDirectory "corrupt-snapshot.stdout.log"
+            $stderrPath = Join-Path $workDirectory "corrupt-snapshot.stderr.log"
+            $credential = [PSCredential]::new($identity, $password)
+            $arguments = '"{0}" --installed-corrupt-storage "{1}" --standard-user' -f $smokeScriptPath, $env:TT_TURNIER_APP_PATH
+            $process = Start-Process -FilePath $nodePath -ArgumentList $arguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+            if (Test-Path -LiteralPath $stdoutPath) {
+              Get-Content -LiteralPath $stdoutPath | Out-Host
+            }
+            if (Test-Path -LiteralPath $stderrPath) {
+              Get-Content -LiteralPath $stderrPath | Out-Host
+            }
+            if ($process.ExitCode -ne 0) {
+              throw "The installed-app damaged-snapshot recovery check failed with exit code $($process.ExitCode)."
+            }
+          } finally {
+            $password.Dispose()
+            $passwordText = $null
+            if ($user) {
+              Get-CimInstance -ClassName Win32_UserProfile -ErrorAction SilentlyContinue |
+                Where-Object { $_.SID -eq $user.SID.Value -and -not $_.Loaded } |
+                Remove-CimInstance -ErrorAction SilentlyContinue
+              Remove-LocalUser -Name $accountName -ErrorAction SilentlyContinue
+            }
+            $smokeLogDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-windows-smoke-logs"
+            New-Item -ItemType Directory -Path $smokeLogDirectory -Force | Out-Null
+            if (Test-Path -LiteralPath $workDirectory -PathType Container) {
+              Get-ChildItem -LiteralPath $workDirectory -Filter "*.log" -File -Recurse |
+                ForEach-Object {
+                  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $smokeLogDirectory "$((Split-Path -Leaf $workDirectory))-$($_.Name)") -Force -ErrorAction SilentlyContinue
+                }
+            }
+            Remove-Item -LiteralPath $workDirectory -Recurse -Force -ErrorAction SilentlyContinue
+          }
+      - name: Verify installed tournament survives a Japanese Windows profile sign-out
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $accountName = "卓球 restart-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+          $passwordText = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+          $user = $null
+          $workDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-installed-unicode-profile-smoke"
+          $identity = "$env:COMPUTERNAME\$accountName"
+          $profile = $null
+
+          try {
+            $user = New-LocalUser -Name $accountName -Password $password -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary Japanese profile test account"
+            Add-LocalGroupMember -Group (Get-LocalGroup -SID "S-1-5-32-545") -Member $user
+            New-Item -ItemType Directory -Path $workDirectory -Force | Out-Null
+            & icacls.exe $workDirectory /grant "${identity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the temporary Japanese-profile account access to its smoke-test logs."
+            }
+            & icacls.exe $env:TT_TURNIER_INSTALL_DIRECTORY /grant "${identity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the temporary Japanese-profile account read access to the installed app."
+            }
+
+            $nodePath = (Get-Command node).Source
+            $smokeScriptPath = Join-Path $env:GITHUB_WORKSPACE "artifacts/tt-turnier/scripts/windows-installer-smoke.mjs"
+            $credential = [PSCredential]::new($identity, $password)
+            $runSessionCheck = {
+              param($mode, $label)
+              $stdoutPath = Join-Path $workDirectory "$label.stdout.log"
+              $stderrPath = Join-Path $workDirectory "$label.stderr.log"
+              $arguments = '"{0}" {1} "{2}" --standard-user --unicode-profile' -f $smokeScriptPath, $mode, $env:TT_TURNIER_APP_PATH
+              $process = Start-Process -FilePath $nodePath -ArgumentList $arguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+              if (Test-Path -LiteralPath $stdoutPath) {
+                Get-Content -LiteralPath $stdoutPath | Out-Host
+              }
+              if (Test-Path -LiteralPath $stderrPath) {
+                Get-Content -LiteralPath $stderrPath | Out-Host
+              }
+              if ($process.ExitCode -ne 0) {
+                throw "The installed app's Japanese-profile $label check failed with exit code $($process.ExitCode)."
               }
             }
 
@@ -1326,32 +2427,390 @@ jobs:
               Start-Sleep -Seconds 1
             }
             if (-not $profile) {
-              throw "Windows did not retain a profile record after the save session ended."
+              throw "Windows did not retain a profile record after the installed-app save session ended."
             }
             if ($profile.Loaded) {
-              throw "Windows did not unload the temporary account profile after the save session ended."
+              throw "Windows did not unload the Japanese profile after the installed-app save session ended."
             }
-            Write-Host "Windows unloaded the temporary account profile after saving the tournament."
+            Write-Host "Windows unloaded the Japanese standard-user profile after the installed app saved the tournament."
 
             & $runSessionCheck "--windows-session-resume" "resume"
           } finally {
             $password.Dispose()
             $passwordText = $null
+            $cleanupFailure = $null
             if ($user) {
-              Get-CimInstance -ClassName Win32_UserProfile -ErrorAction SilentlyContinue |
-                Where-Object { $_.SID -eq $user.SID -and -not $_.Loaded } |
-                Remove-CimInstance -ErrorAction SilentlyContinue
+              try {
+                $cleanupDeadline = [DateTime]::UtcNow.AddSeconds(30)
+                do {
+                  $remainingProfile = Get-CimInstance -ClassName Win32_UserProfile -ErrorAction Stop |
+                    Where-Object { $_.SID -eq $user.SID }
+                  if (-not $remainingProfile -or -not $remainingProfile.Loaded) {
+                    break
+                  }
+                  Start-Sleep -Seconds 1
+                } while ([DateTime]::UtcNow -lt $cleanupDeadline)
+
+                if ($remainingProfile -and $remainingProfile.Loaded) {
+                  throw "The Japanese profile remained loaded and could not be removed during cleanup."
+                }
+                if ($remainingProfile) {
+                  $remainingProfile | Remove-CimInstance -ErrorAction Stop
+                }
+                if (Get-CimInstance -ClassName Win32_UserProfile -ErrorAction Stop |
+                    Where-Object { $_.SID -eq $user.SID }) {
+                  throw "Windows retained the temporary Japanese profile after cleanup."
+                }
+              } catch {
+                $cleanupFailure = $_.Exception.Message
+              }
+
+              try {
+                Remove-LocalUser -Name $accountName -ErrorAction Stop
+                if (Get-LocalUser -Name $accountName -ErrorAction SilentlyContinue) {
+                  throw "Windows retained the temporary Japanese-profile account after cleanup."
+                }
+              } catch {
+                $accountCleanupFailure = $_.Exception.Message
+                $cleanupFailure = @($cleanupFailure, $accountCleanupFailure | Where-Object { $_ }) -join " "
+              }
+            }
+            $smokeLogDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-windows-smoke-logs"
+            New-Item -ItemType Directory -Path $smokeLogDirectory -Force | Out-Null
+            if (Test-Path -LiteralPath $workDirectory -PathType Container) {
+              Get-ChildItem -LiteralPath $workDirectory -Filter "*.log" -File -Recurse |
+                ForEach-Object {
+                  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $smokeLogDirectory "$((Split-Path -Leaf $workDirectory))-$($_.Name)") -Force -ErrorAction SilentlyContinue
+                }
+            }
+            Remove-Item -LiteralPath $workDirectory -Recurse -Force -ErrorAction SilentlyContinue
+            if ($cleanupFailure) {
+              throw "Temporary Japanese-profile cleanup failed: $cleanupFailure"
+            }
+          }
+      - name: Verify tournament data survives rejected and successful installer updates
+        shell: pwsh
+        run: |
+          $logPath = Join-Path $env:RUNNER_TEMP "tt-turnier-windows-smoke-logs/installer-update-smoke.log"
+          New-Item -ItemType Directory -Path (Split-Path -Parent $logPath) -Force | Out-Null
+          pnpm --filter @workspace/tt-turnier run desktop:windows:installer:smoke "$env:TT_TURNIER_APP_PATH" "$env:TT_TURNIER_INSTALLER_PATH" "$env:TT_TURNIER_INSTALL_DIRECTORY" "$env:TT_TURNIER_ALTERNATE_INSTALL_DIRECTORY" *> $logPath
+          $smokeExitCode = $LASTEXITCODE
+          Get-Content -LiteralPath $logPath | Out-Host
+          if ($smokeExitCode -ne 0) {
+            throw "The Windows installer update smoke test failed with exit code $smokeExitCode."
+          }
+      - name: Verify reinstalled shortcuts from a Unicode-and-space standard-user profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $accountName = "卓球 shortcut-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+          $passwordText = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+          $user = $null
+          $identity = "$env:COMPUTERNAME\$accountName"
+          $workDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-shortcut-unicode-profile"
+          $installDirectory = $env:TT_TURNIER_ALTERNATE_INSTALL_DIRECTORY
+          $executablePath = Join-Path $installDirectory "Tischtennis-Turnier.exe"
+          $scriptSource = Join-Path $env:GITHUB_WORKSPACE "artifacts/tt-turnier/scripts/windows-installer-smoke.mjs"
+          $smokeScriptPath = Join-Path $workDirectory "windows-installer-smoke.mjs"
+          $desktopTemplate = Join-Path $workDirectory "installer-desktop-shortcut.lnk"
+          $startMenuTemplate = Join-Path $workDirectory "installer-start-menu-shortcut.lnk"
+          $logDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-windows-smoke-logs"
+
+          try {
+            $user = New-LocalUser -Name $accountName -Password $password -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary Unicode-and-space shortcut smoke"
+            Add-LocalGroupMember -Group (Get-LocalGroup -SID "S-1-5-32-545") -Member $user
+            $adminGroup = Get-LocalGroup -SID "S-1-5-32-544"
+            if (Get-LocalGroupMember -Group $adminGroup | Where-Object { $_.SID -eq $user.SID }) {
+              throw "The temporary shortcut test account unexpectedly belongs to the Administrators group."
+            }
+
+            $shortcutRoots = @(
+              (Join-Path $env:USERPROFILE "Desktop"),
+              (Join-Path $env:PUBLIC "Desktop"),
+              (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"),
+              (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs")
+            )
+            $shell = New-Object -ComObject WScript.Shell
+            $findShortcuts = {
+              param($roots)
+              @(
+                foreach ($root in $roots) {
+                  if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+                  foreach ($candidate in Get-ChildItem -LiteralPath $root -Filter "*.lnk" -File -Recurse -ErrorAction SilentlyContinue) {
+                    $link = $shell.CreateShortcut($candidate.FullName)
+                    if (
+                      $link.TargetPath -and
+                      [IO.Path]::GetFullPath($link.TargetPath).Equals(
+                        [IO.Path]::GetFullPath($executablePath),
+                        [StringComparison]::OrdinalIgnoreCase
+                      )
+                    ) {
+                      $candidate
+                    }
+                  }
+                }
+              )
+            }
+            $desktopShortcut = @(& $findShortcuts @($shortcutRoots[0], $shortcutRoots[1])) | Select-Object -First 1
+            $startMenuShortcut = @(& $findShortcuts @($shortcutRoots[2], $shortcutRoots[3])) | Select-Object -First 1
+            if (-not $desktopShortcut -or -not $startMenuShortcut) {
+              throw "The successful uninstall and reinstall did not leave both shortcuts targeting the new installation."
+            }
+
+            New-Item -ItemType Directory -Path $workDirectory -Force | Out-Null
+            Copy-Item -LiteralPath $scriptSource -Destination $smokeScriptPath -Force
+            Copy-Item -LiteralPath $desktopShortcut.FullName -Destination $desktopTemplate -Force
+            Copy-Item -LiteralPath $startMenuShortcut.FullName -Destination $startMenuTemplate -Force
+            & icacls.exe $workDirectory /grant "${identity}:(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the temporary Unicode-and-space-profile account access to its smoke-test files."
+            }
+            & icacls.exe $installDirectory /grant "${identity}:(OI)(CI)RX" /T /C
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not grant the temporary Unicode-and-space-profile account read access to the reinstalled app."
+            }
+
+            $stdoutPath = Join-Path $workDirectory "shortcut-smoke.stdout.log"
+            $stderrPath = Join-Path $workDirectory "shortcut-smoke.stderr.log"
+            $nodePath = (Get-Command node).Source
+            $credential = [PSCredential]::new($identity, $password)
+            $arguments = '"{0}" --installed-shortcuts "{1}" --standard-user --unicode-profile --profile-with-spaces --shortcut-privacy "{2}" --start-menu-shortcut-template "{3}"' -f $smokeScriptPath, $executablePath, $desktopTemplate, $startMenuTemplate
+            $process = Start-Process -FilePath $nodePath -ArgumentList $arguments -Credential $credential -LoadUserProfile -WorkingDirectory $workDirectory -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+            $output = ""
+            if (Test-Path -LiteralPath $stdoutPath) {
+              $output += Get-Content -LiteralPath $stdoutPath -Raw
+              Get-Content -LiteralPath $stdoutPath | Out-Host
+            }
+            if (Test-Path -LiteralPath $stderrPath) {
+              $output += Get-Content -LiteralPath $stderrPath -Raw
+              Get-Content -LiteralPath $stderrPath | Out-Host
+            }
+            if (
+              $process.ExitCode -ne 0 -or
+              $output -notmatch "Desktop shortcut reopened the Unicode-and-space profile's own tournament and players" -or
+              $output -notmatch "Start Menu shortcut reopened the Unicode-and-space profile's own tournament and players"
+            ) {
+              throw "The reinstalled app did not reopen its own tournament and players from both shortcuts in the Unicode-and-space standard-user profile (exit code $($process.ExitCode))."
+            }
+          } finally {
+            $password.Dispose()
+            $passwordText = $null
+            $cleanupFailure = $null
+            if ($user) {
+              try {
+                $cleanupDeadline = [DateTime]::UtcNow.AddSeconds(30)
+                do {
+                  $profile = Get-CimInstance -ClassName Win32_UserProfile -ErrorAction Stop |
+                    Where-Object { $_.SID -eq $user.SID }
+                  if (-not $profile -or -not $profile.Loaded) {
+                    break
+                  }
+                  Start-Sleep -Seconds 1
+                } while ([DateTime]::UtcNow -lt $cleanupDeadline)
+                if ($profile -and $profile.Loaded) {
+                  throw "The temporary Japanese-profile shortcut account remained loaded after its smoke test."
+                }
+                if ($profile) {
+                  $profilePath = [string]$profile.LocalPath
+                  Remove-CimInstance -InputObject $profile -ErrorAction Stop
+                  if (Get-CimInstance -ClassName Win32_UserProfile -ErrorAction Stop |
+                      Where-Object { $_.SID -eq $user.SID }) {
+                    throw "Windows retained the temporary Japanese-profile shortcut account record."
+                  }
+                  if ($profilePath -and (Test-Path -LiteralPath $profilePath)) {
+                    Remove-Item -LiteralPath $profilePath -Recurse -Force -ErrorAction Stop
+                  }
+                }
+              } catch {
+                $cleanupFailure = $_.Exception.Message
+              }
+              try {
+                Remove-LocalUser -Name $accountName -ErrorAction Stop
+                if (Get-LocalUser -Name $accountName -ErrorAction SilentlyContinue) {
+                  throw "Windows retained the temporary Japanese-profile shortcut account."
+                }
+              } catch {
+                $accountCleanupFailure = $_.Exception.Message
+                $cleanupFailure = @($cleanupFailure, $accountCleanupFailure | Where-Object { $_ }) -join " "
+              }
+            }
+            try {
+              New-Item -ItemType Directory -Path $logDirectory -Force -ErrorAction Stop | Out-Null
+              if (Test-Path -LiteralPath $workDirectory -PathType Container) {
+                Get-ChildItem -LiteralPath $workDirectory -Filter "*.log" -File -Recurse -ErrorAction Stop |
+                  ForEach-Object {
+                    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $logDirectory "shortcut-unicode-$($_.Name)") -Force -ErrorAction Stop
+                  }
+              }
+            } catch {
+              $cleanupFailure = @($cleanupFailure, "Could not preserve shortcut-test logs: $($_.Exception.Message)" | Where-Object { $_ }) -join " "
+            }
+            try {
+              if (Test-Path -LiteralPath $workDirectory) {
+                Remove-Item -LiteralPath $workDirectory -Recurse -Force -ErrorAction Stop
+              }
+              if (Test-Path -LiteralPath $workDirectory) {
+                throw "Windows retained the temporary shortcut smoke directory."
+              }
+            } catch {
+              $cleanupFailure = @($cleanupFailure, "Could not remove shortcut-test files: $($_.Exception.Message)" | Where-Object { $_ }) -join " "
+            }
+            if ($cleanupFailure) {
+              throw "Temporary Japanese-profile shortcut cleanup failed: $cleanupFailure"
+            }
+          }
+      - name: Upload Windows smoke logs after failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tt-turnier-windows-smoke-logs
+          path: ${{ runner.temp }}/tt-turnier-windows-smoke-logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  smoke-test-near-limit-zip:
+    name: Check near-limit Windows ZIP as standard user
+    if: github.event_name == 'pull_request' || github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    needs: build-installer
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: tt-turnier-windows-builds
+          path: generated-artifacts/tt-turnier-windows
+      - name: Extract the built ZIP near the Windows path-length limit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipBuilds = @(Get-ChildItem "generated-artifacts/tt-turnier-windows" -Filter "Tischtennis-Turnier-*-x64-*.zip" -File)
+          if ($zipBuilds.Count -ne 1) {
+            throw "Near-limit ZIP discovery failed: expected exactly one built Windows ZIP, found $($zipBuilds.Count)."
+          }
+
+          $archive = $null
+          try {
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($zipBuilds[0].FullName)
+            $appEntries = @($archive.Entries | Where-Object { $_.Name -ieq "Tischtennis-Turnier.exe" })
+            if ($appEntries.Count -ne 1) {
+              throw "expected exactly one Tischtennis-Turnier.exe entry, found $($appEntries.Count)"
+            }
+            $relativeExecutablePath = $appEntries[0].FullName.Replace("/", "\")
+          } catch {
+            throw "Near-limit ZIP archive inspection failed: $($_.Exception.Message)"
+          } finally {
+            if ($archive) { $archive.Dispose() }
+          }
+
+          $targetExecutablePathLength = 259
+          $targetDirectoryPathLength = $targetExecutablePathLength - 1 - $relativeExecutablePath.Length
+          $longPathDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-near-limit"
+          if ($longPathDirectory.Length -gt $targetDirectoryPathLength) {
+            throw "Near-limit ZIP extraction setup failed: the runner temporary path is too long to place the executable near the 260-character limit."
+          }
+          while ($longPathDirectory.Length -lt $targetDirectoryPathLength) {
+            $remaining = $targetDirectoryPathLength - $longPathDirectory.Length
+            $segmentLength = [Math]::Min(40, [Math]::Max(1, $remaining - 1))
+            $longPathDirectory = Join-Path $longPathDirectory ("p" * $segmentLength)
+          }
+
+          try {
+            New-Item -ItemType Directory -Path $longPathDirectory -Force | Out-Null
+          } catch {
+            throw "Near-limit ZIP extraction setup failed while creating the destination folder: $($_.Exception.Message)"
+          }
+          try {
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $longPathDirectory)
+          } catch {
+            throw "Near-limit ZIP extraction failed at '$longPathDirectory': $($_.Exception.Message)"
+          }
+
+          $longPathAppPath = Join-Path $longPathDirectory $relativeExecutablePath
+          try {
+            $longPathApp = Get-Item -LiteralPath $longPathAppPath -ErrorAction Stop
+          } catch {
+            throw "Near-limit ZIP extraction verification failed for '$longPathAppPath': $($_.Exception.Message)"
+          }
+          if ($longPathApp.FullName.Length -ne 259) {
+            throw "Near-limit ZIP extraction verification failed: expected an executable path exactly 259 characters long, found $($longPathApp.FullName.Length)."
+          }
+          "Extracted the built Windows ZIP executable at the 259-character boundary." | Out-Host
+          "TT_TURNIER_NEAR_LIMIT_ZIP_APP_PATH=$($longPathApp.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Launch the ZIP as a standard Windows user and verify the overview
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $accountName = "ttnear-$([guid]::NewGuid().ToString('N').Substring(0, 10))"
+          $passwordText = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+          $identity = "$env:COMPUTERNAME\$accountName"
+          $user = $null
+          $workDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-near-limit-smoke"
+          try {
+            try {
+              $user = New-LocalUser -Name $accountName -Password $password -AccountNeverExpires -UserMayNotChangePassword -Description "Temporary near-limit ZIP smoke test account"
+              Add-LocalGroupMember -Group (Get-LocalGroup -SID "S-1-5-32-545") -Member $user
+            } catch {
+              throw "Near-limit standard-account setup failed: $($_.Exception.Message)"
+            }
+            try {
+              New-Item -ItemType Directory -Path $workDirectory -Force | Out-Null
+              $smokeScriptPath = Join-Path $workDirectory "windows-installer-smoke.mjs"
+              Copy-Item -LiteralPath "artifacts/tt-turnier/scripts/windows-installer-smoke.mjs" -Destination $smokeScriptPath
+              $nodePath = (Get-Command node -ErrorAction Stop).Source
+            } catch {
+              throw "Near-limit smoke-test preparation failed: $($_.Exception.Message)"
+            }
+            $nearLimitDirectory = Split-Path -Parent $env:TT_TURNIER_NEAR_LIMIT_ZIP_APP_PATH
+            foreach ($directory in @($workDirectory, $nearLimitDirectory)) {
+              & icacls.exe $directory /grant "${identity}:(OI)(CI)RX" /T /C | Out-Host
+              if ($LASTEXITCODE -ne 0) {
+                throw "Near-limit ZIP access setup failed: icacls could not grant the standard user read access to '$directory'."
+              }
+            }
+
+            $stdoutPath = Join-Path $workDirectory "near-limit-smoke.stdout.log"
+            $stderrPath = Join-Path $workDirectory "near-limit-smoke.stderr.log"
+            $arguments = '"{0}" --zip-long-path "{1}" --standard-user' -f $smokeScriptPath, $env:TT_TURNIER_NEAR_LIMIT_ZIP_APP_PATH
+            try {
+              $process = Start-Process -FilePath $nodePath -ArgumentList $arguments -Credential ([PSCredential]::new($identity, $password)) -LoadUserProfile -WorkingDirectory $workDirectory -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -ErrorAction Stop
+            } catch {
+              throw "Near-limit ZIP smoke launch failed: could not start the standard-user test process: $($_.Exception.Message)"
+            }
+            if (Test-Path -LiteralPath $stdoutPath) { Get-Content -LiteralPath $stdoutPath | Out-Host }
+            if (Test-Path -LiteralPath $stderrPath) { Get-Content -LiteralPath $stderrPath | Out-Host }
+            if ($process.ExitCode -ne 0) {
+              throw "Near-limit ZIP launch or tournament-overview check failed as standard user '$identity' with exit code $($process.ExitCode). See the smoke-test output above for the failed stage."
+            }
+          } catch {
+            throw "Near-limit ZIP standard-user verification failed: $($_.Exception.Message)"
+          } finally {
+            if ($user) {
               Remove-LocalUser -Name $accountName -ErrorAction SilentlyContinue
             }
             Remove-Item -LiteralPath $workDirectory -Recurse -Force -ErrorAction SilentlyContinue
           }
-      - name: Verify tournament data survives restart and installed app updates
-        run: pnpm --filter @workspace/tt-turnier run desktop:windows:installer:smoke "$env:TT_TURNIER_APP_PATH" "$env:TT_TURNIER_INSTALLER_PATH" "$env:TT_TURNIER_INSTALL_DIRECTORY" "$env:TT_TURNIER_ALTERNATE_INSTALL_DIRECTORY"
 
   publish-release:
     if: github.event_name == 'release'
+    outputs:
+      publisher-thumbprint: ${{ needs.smoke-test-installer.outputs.publisher-thumbprint }}
     permissions:
+      actions: read
       contents: write
+      attestations: write
+      id-token: write
+      issues: write
+    concurrency:
+      group: windows-release-assets-${{ github.event.release.tag_name }}
+      cancel-in-progress: false
     needs: smoke-test-installer
     runs-on: ubuntu-latest
     steps:
@@ -1360,7 +2819,34 @@ jobs:
         with:
           name: tt-turnier-windows-builds
           path: generated-artifacts/tt-turnier-windows
+      - name: Check signed release publisher metadata
+        id: release-signer-preflight
+        env:
+          EXPECTED_PUBLISHER_THUMBPRINT: ${{ needs.smoke-test-installer.outputs.publisher-thumbprint }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $signedInstallers = @(
+            Get-ChildItem -LiteralPath "generated-artifacts/tt-turnier-windows" `
+              -Filter "Tischtennis-Turnier-*-x64-signed.exe" -File
+          )
+          if (
+            $signedInstallers.Count -gt 0 -and
+            [string]::IsNullOrWhiteSpace($env:EXPECTED_PUBLISHER_THUMBPRINT)
+          ) {
+            "missing-publisher-thumbprint=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            throw "Signed Windows release preflight failed because publisher metadata was not captured."
+          }
+          "missing-publisher-thumbprint=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Attest Windows release builds
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            generated-artifacts/tt-turnier-windows/Tischtennis-Turnier-*-x64-*.exe
+            generated-artifacts/tt-turnier-windows/Tischtennis-Turnier-*-x64-*.zip
+          github-token: ${{ github.token }}
       - name: Attach Windows builds to GitHub release
+        id: publish-windows-release-assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -1369,3 +2855,278 @@ jobs:
           bash ./scripts/publish-windows-release-assets.sh \
             "$RELEASE_TAG" \
             generated-artifacts/tt-turnier-windows
+      - name: Alert maintainers when Windows release signer metadata is missing
+        if: always() && steps.release-signer-preflight.outputs.missing-publisher-thumbprint == 'true'
+        uses: actions/github-script@v7
+        env:
+          WINDOWS_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          WINDOWS_RELEASE_RUN_ID: ${{ github.run_id }}
+          WINDOWS_RELEASE_MAINTAINERS: ${{ vars.WINDOWS_SIGNING_MAINTAINERS }}
+        with:
+          script: |
+            const { syncMissingWindowsReleaseSignerMetadataAlert } = require("./scripts/windows-release-recovery-alert.cjs");
+            const { owner, repo } = context.repo;
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            await syncMissingWindowsReleaseSignerMetadataAlert({
+              github,
+              core,
+              owner,
+              repo,
+              tag: process.env.WINDOWS_RELEASE_TAG,
+              runUrl,
+              runId: process.env.WINDOWS_RELEASE_RUN_ID,
+              maintainerMention: process.env.WINDOWS_RELEASE_MAINTAINERS?.trim(),
+              missing: true,
+            });
+      - name: Notify maintainers when Windows release visibility recovery fails
+        if: always() && (steps.publish-windows-release-assets.outputs.release-hidden == 'true' || steps.publish-windows-release-assets.outputs.recovery-failure == 'release-visibility')
+        uses: actions/github-script@v7
+        env:
+          WINDOWS_RELEASE_MAINTAINERS: ${{ vars.WINDOWS_SIGNING_MAINTAINERS }}
+          WINDOWS_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          WINDOWS_RELEASE_RUN_ID: ${{ github.run_id }}
+          WINDOWS_RELEASE_RECOVERY_FAILED: ${{ steps.publish-windows-release-assets.outputs.recovery-failed }}
+          WINDOWS_RELEASE_RECOVERY_FAILURE: ${{ steps.publish-windows-release-assets.outputs.recovery-failure }}
+        with:
+          script: |
+            const { isLatestReleaseRun } = require("./scripts/windows-release-recovery-alert.cjs");
+            const { owner, repo } = context.repo;
+            const maintainerMention =
+              process.env.WINDOWS_RELEASE_MAINTAINERS?.trim() || `@${owner}`;
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            const releaseTag = process.env.WINDOWS_RELEASE_TAG;
+            const runId = process.env.WINDOWS_RELEASE_RUN_ID;
+            const visibilityRecoveryFailed =
+              process.env.WINDOWS_RELEASE_RECOVERY_FAILURE === "release-visibility";
+            if (!(await isLatestReleaseRun({ github, owner, repo, tag: releaseTag, runId }))) {
+              core.info(`Skipped recovery alert sync for superseded release run ${runId} (${releaseTag}).`);
+              return;
+            }
+            const title = visibilityRecoveryFailed
+              ? `Windows release may still be public: ${releaseTag}`
+              : `Windows release remains hidden: ${releaseTag}`;
+            const recoveryFailed =
+              process.env.WINDOWS_RELEASE_RECOVERY_FAILED === "true";
+            const firstReleaseCleanupFailed =
+              process.env.WINDOWS_RELEASE_RECOVERY_FAILURE === "first-release-cleanup";
+            const recoveryDetail = firstReleaseCleanupFailed
+              ? "Cleanup could not remove every partial Windows file. One or more files may remain attached to the hidden draft."
+              : recoveryFailed
+                ? "The previous Windows asset set could not be fully restored."
+                : "The previous Windows asset set was restored, but the release remains a draft.";
+            const recoveryAction = firstReleaseCleanupFailed
+              ? "Use **Re-run jobs** on this workflow run. The publisher will replace and verify the Windows asset set before making the release public. Do not publish the draft manually or expose individual partial assets."
+              : "Use **Re-run jobs** on this workflow run. The publisher will restore and verify the complete installer, ZIP, and checksum set before making the release public. Do not publish the draft manually or expose individual partial assets.";
+            const body = visibilityRecoveryFailed
+              ? [
+                  `${maintainerMention} The Windows release \`${releaseTag}\` may still be publicly visible because GitHub rejected the request to hide it.`,
+                  "",
+                  "Manual attention is required. Hide the release in GitHub before repairing or replacing its Windows assets. Do not leave the release public while its asset set may be incomplete.",
+                  "",
+                  "This alert does not include release asset contents or credentials.",
+                  "",
+                  `[View the failed workflow run](${runUrl})`,
+                ].join("\n")
+              : [
+                  `${maintainerMention} The Windows release \`${releaseTag}\` remains hidden as a draft after a failed asset update.`,
+                  "",
+                  recoveryDetail,
+                  recoveryAction,
+                  "",
+                  "The draft status also hides the release notes and unrelated downloads. Proposed future layout: keep shared release notes and non-Windows downloads on the published product release, and publish the installer, ZIP, and checksums in a separate Windows-only release/tag. That gives Windows updates an independent draft boundary without exposing a mixed Windows asset set.",
+                  "",
+                  "This alert does not include release asset contents or credentials.",
+                  "",
+                  `[View the failed workflow run](${runUrl})`,
+                ].join("\n");
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: "all",
+              per_page: 100,
+            });
+            const matchingAlerts = issues.filter(
+              (issue) => !issue.pull_request && issue.title === title
+            );
+            const alert =
+              matchingAlerts.find((issue) => issue.state === "open") ||
+              matchingAlerts[0];
+
+            if (!alert) {
+              await github.rest.issues.create({ owner, repo, title, body });
+              return;
+            }
+
+            for (const duplicate of matchingAlerts.filter(
+              (issue) => issue.number !== alert.number && issue.state === "open"
+            )) {
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: duplicate.number,
+                state: "closed",
+              });
+            }
+            await github.rest.issues.update({
+              owner,
+              repo,
+              issue_number: alert.number,
+              body,
+              ...(alert.state === "closed" ? { state: "open" } : {}),
+            });
+
+  verify-published-release-signature:
+    if: github.event_name == 'release'
+    needs: publish-release
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the published Windows installer and ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          EXPECTED_SIGNER_THUMBPRINT: ${{ needs.publish-release.outputs.publisher-thumbprint }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $downloadDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-published-installer"
+          New-Item -ItemType Directory -Path $downloadDirectory -Force | Out-Null
+          gh release download $env:RELEASE_TAG `
+            --repo $env:GITHUB_REPOSITORY `
+            --pattern "Tischtennis-Turnier-*-x64-*.exe" `
+            --dir $downloadDirectory
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not download the Windows installer published for release $env:RELEASE_TAG."
+          }
+
+          gh release download $env:RELEASE_TAG `
+            --repo $env:GITHUB_REPOSITORY `
+            --pattern "Tischtennis-Turnier-*-x64-*.zip" `
+            --dir $downloadDirectory
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not download the Windows ZIP published for release $env:RELEASE_TAG."
+          }
+
+          $installers = @(Get-ChildItem -LiteralPath $downloadDirectory -Filter "Tischtennis-Turnier-*-x64-*.exe" -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly one published Windows installer for release $env:RELEASE_TAG, found $($installers.Count)."
+          }
+
+          $zipBuilds = @(Get-ChildItem -LiteralPath $downloadDirectory -Filter "Tischtennis-Turnier-*-x64-*.zip" -File)
+          if ($zipBuilds.Count -ne 1) {
+            throw "Expected exactly one published Windows ZIP for release $env:RELEASE_TAG, found $($zipBuilds.Count)."
+          }
+
+          & "$env:GITHUB_WORKSPACE/scripts/verify-windows-release-installer-signature.ps1" `
+            -InstallerPath $installers[0].FullName `
+            -ExpectedSignerThumbprint $env:EXPECTED_SIGNER_THUMBPRINT
+
+          if ($installers[0].Name -match '-signed\.exe$') {
+            $expectedSigning = "signed"
+          } elseif ($installers[0].Name -match '-unsigned\.exe$') {
+            $expectedSigning = "unsigned"
+          } else {
+            throw "The published Windows installer does not identify whether it is signed or unsigned."
+          }
+          if ($zipBuilds[0].Name -notmatch "-$expectedSigning\.zip$") {
+            throw "The published Windows installer and ZIP do not have matching signing labels."
+          }
+
+          $zipCheckDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-published-zip-signature-check"
+          try {
+            New-Item -ItemType Directory -Path $zipCheckDirectory -Force | Out-Null
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zipBuilds[0].FullName, $zipCheckDirectory)
+            $zipExecutables = @(
+              Get-ChildItem -LiteralPath $zipCheckDirectory -File -Recurse -Force |
+                Where-Object { $_.Extension -ieq ".exe" }
+            )
+            if ($zipExecutables.Count -eq 0) {
+              throw "The published Windows ZIP contains no executables to verify."
+            }
+
+            foreach ($zipExecutable in $zipExecutables) {
+              & "$env:GITHUB_WORKSPACE/scripts/verify-windows-release-zip-executable-signature.ps1" `
+                -ExecutablePath $zipExecutable.FullName `
+                -ExpectedSigning $expectedSigning `
+                -ExpectedSignerThumbprint $env:EXPECTED_SIGNER_THUMBPRINT
+            }
+          } finally {
+            if (Test-Path -LiteralPath $zipCheckDirectory) {
+              Remove-Item -LiteralPath $zipCheckDirectory -Recurse -Force
+            }
+          }
+
+  notify-missing-windows-release-downloads:
+    if: always() && github.event_name == 'release'
+    needs:
+      - scheduled-certificate-expiry-check
+      - build-renderer
+      - test-certificate-expiry
+      - test-certificate-renewal-reminders
+      - test-missing-signing-alert
+      - test-missed-signing-check-alert
+      - test-incomplete-signing-packaging
+      - test-invalid-signing-packaging
+      - test-partial-packaging-cleanup
+      - test-windows-zip-checksum
+      - test-windows-release-assets
+      - test-unsigned-windows-packaging
+      - test-signed-windows-packaging
+      - build-installer
+      - smoke-test-installer
+      - publish-release
+      - verify-published-release-signature
+    concurrency:
+      group: windows-release-download-alert-${{ github.event.release.tag_name }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve signer metadata alert after a verified retry
+        if: always() && needs.publish-release.result == 'success' && needs.verify-published-release-signature.result == 'success'
+        uses: actions/github-script@v7
+        env:
+          WINDOWS_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          WINDOWS_RELEASE_RUN_ID: ${{ github.run_id }}
+        with:
+          script: |
+            const { syncMissingWindowsReleaseSignerMetadataAlert } = require("./scripts/windows-release-recovery-alert.cjs");
+            const { owner, repo } = context.repo;
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            await syncMissingWindowsReleaseSignerMetadataAlert({
+              github,
+              core,
+              owner,
+              repo,
+              tag: process.env.WINDOWS_RELEASE_TAG,
+              runUrl,
+              runId: process.env.WINDOWS_RELEASE_RUN_ID,
+              missing: false,
+            });
+      - name: Create or resolve the Windows download alert
+        uses: actions/github-script@v7
+        env:
+          WINDOWS_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          WINDOWS_RELEASE_URL: ${{ github.event.release.html_url }}
+          WINDOWS_RELEASE_MAINTAINERS: ${{ vars.WINDOWS_SIGNING_MAINTAINERS }}
+        with:
+          script: |
+            const { syncWindowsReleaseDownloadAlert } = require("./scripts/windows-release-download-alert.cjs");
+            const { owner, repo } = context.repo;
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            await syncWindowsReleaseDownloadAlert({
+              github,
+              core,
+              owner,
+              repo,
+              tag: process.env.WINDOWS_RELEASE_TAG,
+              releaseUrl: process.env.WINDOWS_RELEASE_URL,
+              runUrl,
+              maintainerMention: process.env.WINDOWS_RELEASE_MAINTAINERS?.trim(),
+            });

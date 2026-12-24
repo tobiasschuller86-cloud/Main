@@ -4,7 +4,81 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const source = await readFile(new URL('./windows-installer-smoke.mjs', import.meta.url), 'utf8');
+const main = await readFile(new URL('../electron/main.cjs', import.meta.url), 'utf8');
+const preload = await readFile(new URL('../electron/preload.cjs', import.meta.url), 'utf8');
 const helper = source.slice(source.indexOf('const devtoolsConnections ='), source.indexOf('async function evaluatePage('));
+const versionHelper = source.slice(
+  source.indexOf('async function verifyRunningAppVersion('),
+  source.indexOf('async function readPackagedAppVersion('),
+);
+const packagedVersionHelper = source.slice(
+  source.indexOf('async function readPackagedAppVersion('),
+  source.indexOf('async function verifyFailedZipReplacementRecovery('),
+);
+
+function syntheticAsarWithVersion(version) {
+  const packageContents = Buffer.from(JSON.stringify({ version }));
+  const headerContents = Buffer.from(JSON.stringify({
+    files: {
+      'package.json': { size: packageContents.length, offset: '0' },
+    },
+  }));
+  const paddedHeaderSize = Math.ceil(headerContents.length / 4) * 4;
+  const headerPickle = Buffer.alloc(8 + paddedHeaderSize);
+  headerPickle.writeUInt32LE(4 + paddedHeaderSize, 0);
+  headerPickle.writeUInt32LE(headerContents.length, 4);
+  headerContents.copy(headerPickle, 8);
+  const sizeHeader = Buffer.alloc(8);
+  sizeHeader.writeUInt32LE(4, 0);
+  sizeHeader.writeUInt32LE(headerPickle.length, 4);
+  return Buffer.concat([sizeHeader, headerPickle, packageContents]);
+}
+
+test('the running ZIP app version check names the archive and expected version on mismatch', async () => {
+  const versions = { packaged: '1.0.3-smoke.1', running: '1.0.3-smoke.1' };
+  const context = vm.createContext({
+    evaluatePage: async () => versions.running,
+    readPackagedAppVersion: async () => versions.packaged,
+    executablePath: 'C:\\app\\Tischtennis-Turnier.exe',
+    console: { log() {} },
+  });
+  vm.runInContext(`${versionHelper}\nglobalThis.verify = verifyRunningAppVersion;`, context);
+  await context.verify('ws://synthetic-app', '1.0.3-smoke.1', 'repeat-1.zip');
+  versions.packaged = '1.0.3-smoke.2';
+  await assert.rejects(
+    context.verify('ws://synthetic-app', '1.0.3-smoke.2', 'repeat-2.zip'),
+    /ZIP archive repeat-2\.zip expected version 1\.0\.3-smoke\.2, but the running app reports 1\.0\.3-smoke\.1/,
+  );
+});
+
+test('the packaged ZIP version reader extracts the exact package.json version from app.asar', async () => {
+  const archiveBytes = syntheticAsarWithVersion('1.0.3-smoke.2');
+  const context = vm.createContext({
+    Buffer,
+    JSON,
+    Error,
+    dirname: (path) => path.slice(0, path.lastIndexOf('\\')),
+    join: (...parts) => parts.join('\\'),
+    open: async (path) => {
+      assert.equal(path, 'C:\\app\\resources\\app.asar');
+      return {
+        read: async (buffer, offset, length, position) => {
+          const bytes = archiveBytes.subarray(position, position + length);
+          bytes.copy(buffer, offset);
+          return { bytesRead: bytes.length };
+        },
+        close: async () => {},
+      };
+    },
+  });
+  vm.runInContext(`${packagedVersionHelper}\nglobalThis.readVersion = readPackagedAppVersion;`, context);
+  assert.equal(await context.readVersion('C:\\app\\Tischtennis-Turnier.exe'), '1.0.3-smoke.2');
+});
+
+test('the isolated desktop bridge reports Electron app.getVersion to the smoke test', () => {
+  assert.match(main, /ipcMain\.handle\('tt-turnier:get-app-version', \(\) => app\.getVersion\(\)\)/);
+  assert.match(preload, /getAppVersion: \(\) => ipcRenderer\.invoke\('tt-turnier:get-app-version'\)/);
+});
 
 test('page exceptions include a bounded description instead of hiding the failing input', async () => {
   const context = vm.createContext({
@@ -124,4 +198,66 @@ test('unexpected import alerts report their message rather than hanging or accep
   await failed;
   assert.equal(h.timers.size, 0);
   assert.ok(!socket.sent.some((command) => command.method === 'Page.handleJavaScriptDialog'));
+});
+
+test('the installed-app smoke scenario force-terminates and verifies saved data after relaunch', async () => {
+  const installedScenarioStart = source.indexOf(
+    '  } else {\n    await createSmokeTournament(appPage.webSocketDebuggerUrl);',
+    source.indexOf('if (zipSmoke)'),
+  );
+  const installedScenarioEnd = source.indexOf('\n  }\n} catch (error)', installedScenarioStart);
+  assert.notEqual(installedScenarioStart, -1, 'Missing installed-app smoke scenario');
+  assert.notEqual(installedScenarioEnd, -1, 'Could not locate end of installed-app smoke scenario');
+  const installedScenario = source.slice(installedScenarioStart, installedScenarioEnd);
+
+  const requiredSteps = [
+    'await createSmokeTournament(appPage.webSocketDebuggerUrl)',
+    'await createRecoveryCopyThroughImport(appPage.webSocketDebuggerUrl, { sameName: true })',
+    'await createOlderRecoveryVersion(appPage.webSocketDebuggerUrl)',
+    'await terminateAppAbruptly(appProcess)',
+    'appProcess = launchApp()',
+    'await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl)',
+  ];
+  let previousStep = -1;
+  for (const step of requiredSteps) {
+    const currentStep = installedScenario.indexOf(step);
+    assert.ok(currentStep > previousStep, `Installed-app scenario is missing or reorders: ${step}`);
+    previousStep = currentStep;
+  }
+
+  const workflow = await readFile(
+    new URL('../../../.github/workflows/windows-installer.yml', import.meta.url),
+    'utf8',
+  );
+  assert.match(workflow, /Verify tournament data survives rejected and successful installer updates/);
+  assert.match(workflow, /desktop:windows:installer:smoke "\$env:TT_TURNIER_APP_PATH"/);
+});
+
+test('unexpected-termination helper force-kills the app without requesting a normal close', async () => {
+  const helper = source.slice(
+    source.indexOf('async function terminateAppAbruptly('),
+    source.indexOf('function runInstaller('),
+  );
+  assert.doesNotMatch(helper, /Page\.close/);
+
+  const appProcess = { pid: 1234, exitCode: null, signalCode: null };
+  const calls = [];
+  const context = vm.createContext({
+    appProcess,
+    spawnSync: (file, args, options) => {
+      calls.push({ file, args: Array.from(args), options });
+      appProcess.exitCode = 1;
+      return { status: 0 };
+    },
+    delay: async () => {},
+    console: { log() {} },
+    Date,
+  });
+  vm.runInContext(`${helper}\nglobalThis.terminate = terminateAppAbruptly;`, context);
+  await context.terminate(appProcess);
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].file, 'taskkill');
+  assert.deepEqual(calls[0].args, ['/PID', '1234', '/T', '/F']);
+  assert.equal(calls[0].options.windowsHide, true);
 });
