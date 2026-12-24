@@ -1143,10 +1143,14 @@ try {
   const scriptPath = join(directory, 'native-profile-cleanup.ps1');
   try {
     await writeFile(scriptPath, script);
+    // Module paths inherited from PowerShell 7 break module loading in Windows PowerShell.
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'),
+    );
     const result = spawnSync(
       'powershell.exe',
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-      { encoding: 'utf8', timeout: 120_000 },
+      { encoding: 'utf8', timeout: 120_000, env },
     );
     assert.equal(result.status, 0, result.error?.message || result.stderr);
     assert.match(result.stdout, /Native Windows profile cleanup passed/);

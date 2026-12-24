@@ -5,6 +5,9 @@ import { copyFile, cp, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat
 import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
 
+// Module paths inherited from PowerShell 7 break module loading in Windows PowerShell.
+if (process.platform === 'win32') delete process.env.PSModulePath;
+
 const unicodeZipUpdateSmoke = process.argv[2] === '--unicode-zip-update';
 const unicodeZipUpdateResumeSmoke = process.argv[2] === '--unicode-zip-update-resume';
 const zipUpdateSmoke = process.argv[2] === '--zip-update' || unicodeZipUpdateSmoke;
@@ -1658,8 +1661,9 @@ async function createSmokeTournament(webSocketUrl) {
   );
   await waitForPageValue(
     webSocketUrl,
-    `document.querySelector('[data-testid="score-match-teams"]')?.innerText.includes(${JSON.stringify(pendingMatch.side1.join(' + '))})
-      && document.querySelector('[data-testid="score-match-teams"]')?.innerText.includes(${JSON.stringify(pendingMatch.side2.join(' + '))})`,
+    // Pairs are shown on two lines, so look for every player name on its own.
+    `${JSON.stringify([...pendingMatch.side1, ...pendingMatch.side2])}.every((name) =>
+      document.querySelector('[data-testid="score-match-teams"]')?.innerText.includes(name))`,
     true,
     'The installed app did not open the selected scheduled match',
   );
