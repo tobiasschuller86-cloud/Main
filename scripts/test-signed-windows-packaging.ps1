@@ -616,6 +616,8 @@ try {
       $releaseFilesAfterFailure[$releaseFileName] -eq $releaseFilesBeforeFailure[$releaseFileName]
     ) "The failed signed packaging changed the previously published release file $releaseFileName."
   }
+  # The controlled failures above must not decide the exit code of this test.
+  $global:LASTEXITCODE = 0
   Write-Host "Verified interrupted-run recovery, active-build protection, signed publisher identity, trusted timestamps, ZIP executables, rebuild cleanup, and failure-path signing cleanup."
 } finally {
   if ($activeRecoveryLockStream) {
