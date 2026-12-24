@@ -53,7 +53,7 @@ function Install-And-Wait {
 
   $process = Start-Process `
     -FilePath $PackagePath `
-    -ArgumentList @("/S", "/D=`"$TargetDirectory`"") `
+    -ArgumentList @("/S", "/D=$TargetDirectory") `
     -PassThru
   if (-not $process.WaitForExit(120000)) {
     $process.Kill()
@@ -95,7 +95,7 @@ try {
   if (-not $uninstaller) {
     throw "The Windows installer did not install an uninstaller for the temporary recovery-guide check."
   }
-  $uninstall = Start-Process -FilePath $uninstaller.FullName -ArgumentList @("/S") -PassThru
+  $uninstall = Start-Process -FilePath $uninstaller.FullName -ArgumentList @("/S", "_?=$installDirectory") -PassThru
   if (-not $uninstall.WaitForExit(120000)) {
     $uninstall.Kill()
     $uninstall.WaitForExit()

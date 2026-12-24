@@ -1171,7 +1171,7 @@ jobs:
 
           $installDirectory = Join-Path $env:RUNNER_TEMP "tt turnier smoke install"
           $alternateInstallDirectory = Join-Path $env:RUNNER_TEMP "tt-turnier-smoke-install-alternate"
-          $installArguments = '/S /D="{0}"' -f $installDirectory
+          $installArguments = '/S /D={0}' -f $installDirectory
           $install = Start-Process -FilePath $baselineInstaller -ArgumentList $installArguments -Wait -PassThru
           if ($install.ExitCode -ne 0) {
             throw "The older Windows smoke installer failed with exit code $($install.ExitCode)."

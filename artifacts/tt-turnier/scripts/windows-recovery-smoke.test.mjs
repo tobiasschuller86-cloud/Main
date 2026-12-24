@@ -1443,7 +1443,7 @@ test('pull-request Windows installer smoke verifies a rejected update without pu
   assert.match(smokeJob, /Verify tournament data survives rejected and successful installer updates/);
   assert.match(smokeJob, /desktop:windows:installer:smoke/);
   assert.match(smokeJob, /tt turnier smoke install/);
-  assert.match(smokeJob, /\/D="\{0\}"/);
+  assert.match(smokeJob, /\/D=\{0\}/);
   assert.doesNotMatch(smokeJob, /Attach Windows builds to GitHub release assets/);
   assert.match(publishJob, /if: github\.event_name == 'release'/);
   assert.match(
