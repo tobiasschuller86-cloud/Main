@@ -1,7 +1,9 @@
 const { createHash } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { createReadStream } = require('node:fs');
-const fs = require('node:fs/promises');
+// Electron's patched fs treats app.asar as a folder and keeps the archive open.
+// Windows then cannot move or delete the unpacked update, so use the unpatched fs.
+const fs = process.versions.electron ? require('original-fs').promises : require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { isNewerVersion, parseVersion } = require('./update-check.cjs');
@@ -170,6 +172,33 @@ async function extractWindowsZip(zipPath, destinationPath, expectedHash) {
   });
 }
 
+// Reads package.json from app.asar and closes the archive again right away.
+async function readPackagedPackageJson(asarPath) {
+  if ((await fs.stat(asarPath)).isDirectory()) {
+    return JSON.parse(await fs.readFile(path.join(asarPath, 'package.json'), 'utf8'));
+  }
+  const handle = await fs.open(asarPath, 'r');
+  try {
+    async function read(length, position) {
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, position);
+      if (bytesRead !== length) throw new Error('Truncated app.asar.');
+      return buffer;
+    }
+    const { size } = await handle.stat();
+    const prefix = await read(16, 0);
+    const headerSize = prefix.readUInt32LE(4);
+    const jsonLength = prefix.readUInt32LE(12);
+    if (jsonLength > size || headerSize > size) throw new Error('Invalid app.asar header.');
+    const header = JSON.parse((await read(jsonLength, 16)).toString('utf8'));
+    const entry = header.files['package.json'];
+    if (!entry || entry.size > size) throw new Error('app.asar has no readable package.json.');
+    return JSON.parse((await read(entry.size, 8 + headerSize + Number(entry.offset))).toString('utf8'));
+  } finally {
+    await handle.close();
+  }
+}
+
 async function stageAndLaunchWindowsZipUpdate({
   zipPath,
   parentDirectory,
@@ -223,10 +252,10 @@ async function stageAndLaunchWindowsZipUpdate({
     }
 
     const executablePath = executablePaths[0];
-    const packagePath = path.join(path.dirname(executablePath), 'resources', 'app.asar', 'package.json');
+    const asarPath = path.join(path.dirname(executablePath), 'resources', 'app.asar');
     let packagedApplication;
     try {
-      packagedApplication = JSON.parse(await fs.readFile(packagePath, 'utf8'));
+      packagedApplication = await readPackagedPackageJson(asarPath);
     } catch {
       throw new Error('Die App-Dateien in der ZIP sind unvollständig oder beschädigt. Die bisherige App bleibt verfügbar.');
     }
@@ -264,6 +293,7 @@ module.exports = {
   getZipReleaseVersion,
   pathsOverlap,
   previewWindowsZipUpdate,
+  readPackagedPackageJson,
   stageAndLaunchWindowsZipUpdate,
   verifyChecksumText,
   verifyZipChecksum,

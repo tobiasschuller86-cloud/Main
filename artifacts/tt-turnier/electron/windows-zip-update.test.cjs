@@ -9,6 +9,7 @@ const {
   getZipReleaseVersion,
   pathsOverlap,
   previewWindowsZipUpdate,
+  readPackagedPackageJson,
   stageAndLaunchWindowsZipUpdate,
   verifyChecksumText,
   verifyZipChecksum,
@@ -492,4 +493,24 @@ test('applies a signed update ZIP without changing its executable and rejects ta
     zipName,
     `${zipName}.sha256`,
   ].sort());
+});
+
+test('reads the version from a real app.asar archive without leaving it open', async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tt-turnier-asar-'));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const json = Buffer.from(JSON.stringify({ files: { 'package.json': { size: 19, offset: '0' } } }));
+  const paddedLength = Math.ceil(json.length / 4) * 4;
+  const prefix = Buffer.alloc(16);
+  prefix.writeUInt32LE(4, 0);
+  prefix.writeUInt32LE(paddedLength + 8, 4);
+  prefix.writeUInt32LE(paddedLength + 4, 8);
+  prefix.writeUInt32LE(json.length, 12);
+  const asarPath = path.join(root, 'app.asar');
+  await fs.writeFile(asarPath, Buffer.concat([
+    prefix,
+    json,
+    Buffer.alloc(paddedLength - json.length),
+    Buffer.from('{"version":"1.2.3"}'),
+  ]));
+  assert.deepEqual(await readPackagedPackageJson(asarPath), { version: '1.2.3' });
 });
