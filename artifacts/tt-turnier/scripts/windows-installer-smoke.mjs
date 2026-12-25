@@ -916,8 +916,7 @@ async function waitForPageValue(webSocketUrl, expression, expected, description)
 }
 
 async function stopApp(appProcess, webSocketUrl) {
-  if (appProcess.exitCode !== null || appProcess.signalCode !== null) return;
-  if (webSocketUrl) {
+  if (appProcess.exitCode === null && appProcess.signalCode === null && webSocketUrl) {
     try {
       await sendDevtoolsCommand(webSocketUrl, 'Page.close');
     } catch {
@@ -925,31 +924,53 @@ async function stopApp(appProcess, webSocketUrl) {
     }
   }
   const gracefulDeadline = Date.now() + 10_000;
-  while (
-    appProcess.exitCode === null &&
-    appProcess.signalCode === null &&
-    Date.now() < gracefulDeadline
-  ) {
+  let runningProcessIds = getRunningAppProcessIds();
+  while (runningProcessIds.length && Date.now() < gracefulDeadline) {
     await delay(100);
+    runningProcessIds = getRunningAppProcessIds();
   }
-  if (appProcess.exitCode !== null || appProcess.signalCode !== null) return;
+  if (!runningProcessIds.length) return;
 
-  const result = spawnSync('taskkill', ['/PID', String(appProcess.applicationPid || appProcess.pid), '/T', '/F'], {
-    stdio: 'ignore',
-    windowsHide: true,
-  });
-  if (result.error) throw result.error;
+  for (const processId of runningProcessIds) {
+    const result = spawnSync('taskkill', ['/PID', String(processId), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    if (result.error) throw result.error;
+  }
   const forcedDeadline = Date.now() + 5_000;
-  while (
-    appProcess.exitCode === null &&
-    appProcess.signalCode === null &&
-    Date.now() < forcedDeadline
-  ) {
+  while (Date.now() < forcedDeadline) {
     await delay(100);
+    runningProcessIds = getRunningAppProcessIds();
+    if (!runningProcessIds.length) return;
   }
-  if (appProcess.exitCode === null && appProcess.signalCode === null) {
-    throw new Error('The installed app did not exit after being closed.');
+  throw new Error(
+    `The installed app did not release its executable after being closed: ${JSON.stringify(runningProcessIds)}.`,
+  );
+}
+
+function getRunningAppProcessIds() {
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `$expectedPath = ${shortcutPathForPowerShell(executablePath)}`,
+    `$processIds = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='Tischtennis-Turnier.exe'" |`,
+    '  Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals($expectedPath, [StringComparison]::OrdinalIgnoreCase) } |',
+    '  Select-Object -ExpandProperty ProcessId)',
+    'ConvertTo-Json -InputObject $processIds -Compress',
+  ].join('\n');
+  const result = spawnSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`Could not inspect Windows app processes: ${result.stderr || result.stdout}`);
   }
+  const output = result.stdout.trim();
+  if (!output || output === 'null') return [];
+  const parsed = JSON.parse(output);
+  return (Array.isArray(parsed) ? parsed : [parsed]).map(Number).filter(Number.isSafeInteger);
 }
 
 async function terminateAppAbruptly(appProcess) {
