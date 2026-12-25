@@ -1799,7 +1799,14 @@ async function createUnicodeZipSecondaryWorkspace(webSocketUrl) {
     true,
     'The Unicode ZIP update smoke test did not create its second tournament workspace',
   );
-  await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"button-add-first-pair\"]')?.click()");
+  await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"link-participants\"]')?.click()");
+  await waitForPageValue(
+    webSocketUrl,
+    `location.pathname === '/participants'`,
+    true,
+    'The Unicode ZIP update smoke test did not open the second workspace roster',
+  );
+  await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"button-add-empty-pair\"]')?.click()");
   await evaluatePage(
     webSocketUrl,
     `(() => {

@@ -1535,9 +1535,8 @@ test('Unicode ZIP workspace fixtures clear stale pair-list text before filling p
   const secondaryWorkspaceStart = source.indexOf('async function createUnicodeZipSecondaryWorkspace(');
   const secondaryWorkspaceEnd = source.indexOf('\nasync function ', secondaryWorkspaceStart + 1);
   const secondaryWorkspace = source.slice(secondaryWorkspaceStart, secondaryWorkspaceEnd);
-  assert.ok(secondaryWorkspace.indexOf("document.querySelector('[data-testid=\"input-pair-list\"]')") <
-    secondaryWorkspace.indexOf("await fillInput(webSocketUrl, '[data-testid=\"input-pair-man\"]'"));
-  assert.match(secondaryWorkspace, /setter\.call\(textarea, ''\)/);
+  assert.match(secondaryWorkspace, /link-participants[\s\S]*button-add-empty-pair/);
+  assert.match(secondaryWorkspace, /input-pair-list[\s\S]*setter\.call\(textarea, ''\)[\s\S]*input-pair-man/);
 });
 
 test('same-name recovery restore waits for a changed tournament marker', () => {
