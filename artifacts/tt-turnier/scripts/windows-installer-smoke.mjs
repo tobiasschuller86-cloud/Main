@@ -1905,6 +1905,20 @@ async function selectTournamentWorkspace(webSocketUrl, workspaceId, tournamentNa
   );
 }
 
+async function selectTournamentWorkspaceByName(webSocketUrl, tournamentName) {
+  const workspaceId = await evaluatePage(
+    webSocketUrl,
+    `(() => {
+      const index = JSON.parse(localStorage.getItem('tt-turnier-workspaces-v1') || 'null');
+      return index?.workspaces?.find((workspace) => workspace.name === ${JSON.stringify(tournamentName)})?.id || null;
+    })()`,
+  );
+  if (!workspaceId) {
+    throw new Error(`The saved tournament workspace ${tournamentName} was missing after the Windows profile restarted.`);
+  }
+  await selectTournamentWorkspace(webSocketUrl, workspaceId, tournamentName);
+}
+
 async function snapshotZipUpdateWorkspaces(webSocketUrl) {
   return evaluatePage(
     webSocketUrl,
@@ -4053,6 +4067,7 @@ try {
         savedTournamentName = `${firstAccountTournamentName} replacement`;
         recoveryTournamentName = firstAccountTournamentName;
       }
+      await selectTournamentWorkspaceByName(appPage.webSocketDebuggerUrl, savedTournamentName);
       await setRecoveryTargetByName(appPage.webSocketDebuggerUrl);
       await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl);
       if (zipReturnSmoke) await verifySecondUsersTournamentIsNotVisible(appPage.webSocketDebuggerUrl);

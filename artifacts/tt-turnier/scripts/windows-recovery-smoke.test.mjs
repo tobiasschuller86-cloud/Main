@@ -1531,6 +1531,17 @@ test('fresh ZIP update checks select the newest matching saved recovery version'
   );
 });
 
+test('ZIP account return selects its own saved workspace before checking recovery', () => {
+  const returnBranchStart = source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {');
+  const returnBranchEnd = source.indexOf('} else if (zipUnicodeStorageSmoke) {', returnBranchStart);
+  const returnBranch = source.slice(returnBranchStart, returnBranchEnd);
+  assert.ok(
+    returnBranch.indexOf('await selectTournamentWorkspaceByName') <
+      returnBranch.indexOf('await setRecoveryTargetByName'),
+  );
+  assert.match(returnBranch, /selectTournamentWorkspaceByName\(appPage\.webSocketDebuggerUrl, savedTournamentName\)/);
+});
+
 test('Unicode ZIP workspace fixtures clear stale pair-list text before filling pair members', () => {
   const secondaryWorkspaceStart = source.indexOf('async function createUnicodeZipSecondaryWorkspace(');
   const secondaryWorkspaceEnd = source.indexOf('\nasync function ', secondaryWorkspaceStart + 1);
