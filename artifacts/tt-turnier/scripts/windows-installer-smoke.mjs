@@ -1944,7 +1944,7 @@ async function verifyUnicodeZipUpdateWorkspaces(webSocketUrl) {
     JSON.stringify(currentSnapshot?.workspaces) !== JSON.stringify(zipUpdateWorkspaceSnapshot.workspaces)
   ) {
     throw new Error(
-      `A saved Unicode-folder tournament workspace, active selection, or its data changed during ZIP replacement: ${JSON.stringify(currentSnapshot)}.`,
+      `A saved Unicode-folder tournament workspace, active selection, or its data changed during ZIP replacement: expected ${JSON.stringify(zipUpdateWorkspaceSnapshot)}, received ${JSON.stringify(currentSnapshot)}.`,
     );
   }
 
