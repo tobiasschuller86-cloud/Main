@@ -14,6 +14,45 @@ test('all smoke failures report bounded app output and Windows context before cl
   assert.match(failureHandler, /describeWindowsStartup\(appProcess\.applicationPid \|\| appProcess\.pid\)/);
   assert.ok(failureHandler.indexOf('throw error') < failureHandler.indexOf('await stopApp'));
 });
+
+test('release notes link smoke only requires a URL in release builds', async () => {
+  const check = source.slice(
+    source.indexOf('async function verifyReleaseNotesLink('),
+    source.indexOf('async function prepareSmokeTournament('),
+  );
+  const officialUrl = 'https://github.com/example/tt-turnier/releases/latest';
+  let pageEvaluations = 0;
+  const context = vm.createContext({
+    process: {
+      env: {
+        TT_TURNIER_RELEASE_BUILD: 'false',
+        GITHUB_REPOSITORY: 'example/tt-turnier',
+      },
+    },
+    console: { log() {} },
+    evaluatePage: async () => {
+      pageEvaluations += 1;
+      return {
+        href: officialUrl,
+        target: '_blank',
+        rel: 'noreferrer',
+        hasRepeatCheck: true,
+      };
+    },
+  });
+  vm.runInContext(
+    `${check}\nglobalThis.verify = verifyReleaseNotesLink;`,
+    context,
+  );
+
+  await context.verify('ws://test');
+  assert.equal(pageEvaluations, 0);
+
+  context.process.env.TT_TURNIER_RELEASE_BUILD = 'true';
+  await context.verify('ws://test');
+  assert.equal(pageEvaluations, 1);
+});
+
 const helper = source.slice(
   source.indexOf('async function verifyInitialOverview('),
   source.indexOf('async function verifyReleaseNotesLink('),

@@ -156,6 +156,18 @@ test('Windows release publishing waits for renderer-backed installer smoke check
   );
 });
 
+test('Windows smoke jobs apply release-link checks only to release builds', () => {
+  const workflow = readWorkflow();
+  for (const jobName of ['smoke-test-installer', 'smoke-test-near-limit-zip']) {
+    const job = readWorkflowJob(workflow, jobName);
+    assert.match(
+      job,
+      /^\s{6}TT_TURNIER_RELEASE_BUILD:\s*\$\{\{\s*github\.event_name\s*==\s*'release'\s*\}\}\s*$/m,
+      `Windows smoke job "${jobName}" must know whether its renderer is a release build`,
+    );
+  }
+});
+
 test(
   'desktop renderer includes the latest release link only in release builds',
   { timeout: 120_000 },

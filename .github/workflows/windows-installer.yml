@@ -1047,6 +1047,8 @@ jobs:
   smoke-test-installer:
     name: Run Windows installer and persistence smoke checks
     if: github.event_name == 'pull_request' || github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    env:
+      TT_TURNIER_RELEASE_BUILD: ${{ github.event_name == 'release' }}
     outputs:
       publisher-thumbprint: ${{ needs.build-installer.outputs.publisher-thumbprint }}
     needs: build-installer
@@ -2680,6 +2682,8 @@ jobs:
   smoke-test-near-limit-zip:
     name: Check near-limit Windows ZIP as standard user
     if: github.event_name == 'pull_request' || github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    env:
+      TT_TURNIER_RELEASE_BUILD: ${{ github.event_name == 'release' }}
     needs: build-installer
     permissions:
       contents: read

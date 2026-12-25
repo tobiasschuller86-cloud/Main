@@ -1506,6 +1506,11 @@ async function restoreProfileStorageAfterWriteFailure() {
 }
 
 async function verifyReleaseNotesLink(webSocketUrl) {
+  if (process.env.TT_TURNIER_RELEASE_BUILD !== 'true') {
+    console.log('Skipping the release notes link check for a non-release build.');
+    return;
+  }
+
   const repository = process.env.GITHUB_REPOSITORY?.trim();
   if (!repository || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
     throw new Error('The Windows installer smoke test requires a valid GITHUB_REPOSITORY value.');
