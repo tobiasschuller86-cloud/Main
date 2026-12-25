@@ -1308,9 +1308,10 @@ test('the older-build export fixture contains linked knockout rounds, a result, 
   assert.deepEqual(groupMatches.map((match) => [match.round, match.winnerSide]), [
     [1, 1], [2, 1], [3, 1], [4, 1],
   ]);
+  assert.deepEqual(groupMatches.map((match) => match.sets.length), [2, 2, 2, 2]);
   assert.equal(tournament.groupRounds, 4);
   const standingsByPlayer = new Map(tournament.players.map((player) => [player.id, {
-    name: player.name, wins: 0, setDifference: 0, pointDifference: 0,
+    name: player.name, wins: 0, setDifference: 0, pointDifference: 0, pointsFor: 0,
   }]));
   for (const match of groupMatches) {
     let side1Sets = 0;
@@ -1328,26 +1329,28 @@ test('the older-build export fixture contains linked knockout rounds, a result, 
       standing.wins += Number(match.winnerSide === 1);
       standing.setDifference += side1Sets - side2Sets;
       standing.pointDifference += side1Points - side2Points;
+      standing.pointsFor += side1Points;
     }
     for (const playerId of match.side2) {
       const standing = standingsByPlayer.get(playerId);
       standing.wins += Number(match.winnerSide === 2);
       standing.setDifference += side2Sets - side1Sets;
       standing.pointDifference += side2Points - side1Points;
+      standing.pointsFor += side2Points;
     }
   }
   const expectedStatExamples = [
-    ['Player Three', 1, 1, 17],
-    ['Standings Tie-break Herren', 1, 0, 1],
-    ['Player One', 1, 0, -4],
-    ['Fixture export tournament KO Herren', 1, -1, -14],
+    ['Player Three', 1, 0, 14, 38],
+    ['Standings Tie-break Herren', 1, 0, 2, 32],
+    ['Player One', 1, 0, -8, 30],
+    ['Fixture export tournament KO Herren', 1, 0, -8, 24],
   ];
-  for (const [name, wins, setDifference, pointDifference] of expectedStatExamples) {
+  for (const [name, wins, setDifference, pointDifference, pointsFor] of expectedStatExamples) {
     const player = tournament.players.find((candidate) => candidate.name === name);
     const standing = standingsByPlayer.get(player.id);
     assert.deepEqual(
-      [standing.wins, standing.setDifference, standing.pointDifference],
-      [wins, setDifference, pointDifference],
+      [standing.wins, standing.setDifference, standing.pointDifference, standing.pointsFor],
+      [wins, setDifference, pointDifference, pointsFor],
       `${name} should exercise the intended tied-standing tiebreak`,
     );
   }
@@ -1357,6 +1360,7 @@ test('the older-build export fixture contains linked knockout rounds, a result, 
         b.wins - a.wins
         || b.setDifference - a.setDifference
         || b.pointDifference - a.pointDifference
+        || b.pointsFor - a.pointsFor
         || a.name.localeCompare(b.name, 'de'),
       )
       .map(({ name }) => name),
