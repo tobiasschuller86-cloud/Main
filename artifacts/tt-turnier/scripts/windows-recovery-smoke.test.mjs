@@ -1539,6 +1539,18 @@ test('Unicode ZIP workspace fixtures clear stale pair-list text before filling p
   assert.match(secondaryWorkspace, /input-pair-list[\s\S]*setter\.call\(textarea, ''\)[\s\S]*input-pair-man/);
 });
 
+test('Unicode ZIP recovery snapshots include the completed pre-update backup fixture', () => {
+  const backupCall = source.indexOf(
+    'preUpdateBackup = await createPreUpdateBackup(appPage.webSocketDebuggerUrl);',
+  );
+  const snapshotRefresh = source.indexOf(
+    'zipUpdateWorkspaceSnapshot = backupFixtureSnapshot;',
+    backupCall,
+  );
+  assert.ok(backupCall > 0 && snapshotRefresh > backupCall);
+  assert.match(source.slice(backupCall, snapshotRefresh), /activeWorkspace\.pairCount !== savedPairs\.length/);
+});
+
 test('Windows smoke closes same-user app processes before releasing the ZIP executable', () => {
   const stopAppStart = source.indexOf('async function stopApp(');
   const processLookupStart = source.indexOf('function getRunningAppProcessIds()', stopAppStart);

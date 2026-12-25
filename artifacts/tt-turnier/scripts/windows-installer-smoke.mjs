@@ -1936,37 +1936,6 @@ async function snapshotZipUpdateWorkspaces(webSocketUrl) {
   );
 }
 
-async function snapshotNativeZipUpdateWorkspaces() {
-  const storagePath = join(
-    process.env.APPDATA || '',
-    'Tischtennis-Turnier',
-    'tournament-storage.json',
-  );
-  try {
-    const storage = JSON.parse(await readFile(storagePath, 'utf8'));
-    const index = JSON.parse(storage.entries?.['tt-turnier-workspaces-v1'] || 'null');
-    if (!index || !Array.isArray(index.workspaces)) return { error: 'workspace index missing' };
-    return {
-      activeId: index.activeId,
-      workspaces: index.workspaces.map(({ id, name }) => {
-        const tournament = JSON.parse(
-          storage.entries?.[`tt-turnier-tournament-v1-${encodeURIComponent(id)}`] || 'null',
-        );
-        return {
-          id,
-          name,
-          tournamentName: tournament?.name || null,
-          playerNames: (tournament?.players || []).map((player) => player.name),
-          pairCount: tournament?.pairs?.length || 0,
-          matchIds: (tournament?.matches || []).map((match) => match.id),
-        };
-      }),
-    };
-  } catch (error) {
-    return { error: error instanceof Error ? error.code || error.name : 'unreadable storage' };
-  }
-}
-
 async function verifyUnicodeZipUpdateWorkspaces(webSocketUrl) {
   if (!zipUpdateWorkspaceSnapshot) {
     throw new Error('The Unicode ZIP update smoke test has no saved two-workspace fixture to verify.');
@@ -1976,9 +1945,8 @@ async function verifyUnicodeZipUpdateWorkspaces(webSocketUrl) {
     currentSnapshot?.activeId !== zipUpdateWorkspaceSnapshot.activeId ||
     JSON.stringify(currentSnapshot?.workspaces) !== JSON.stringify(zipUpdateWorkspaceSnapshot.workspaces)
   ) {
-    const nativeSnapshot = await snapshotNativeZipUpdateWorkspaces();
     throw new Error(
-      `A saved Unicode-folder tournament workspace, active selection, or its data changed during ZIP replacement: expected ${JSON.stringify(zipUpdateWorkspaceSnapshot)}, received ${JSON.stringify(currentSnapshot)}, native storage ${JSON.stringify(nativeSnapshot)}.`,
+      `A saved Unicode-folder tournament workspace, active selection, or its data changed during ZIP replacement: expected ${JSON.stringify(zipUpdateWorkspaceSnapshot)}, received ${JSON.stringify(currentSnapshot)}.`,
     );
   }
 
@@ -4182,6 +4150,18 @@ try {
           await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl);
         }
         preUpdateBackup = await createPreUpdateBackup(appPage.webSocketDebuggerUrl);
+        if (unicodeZipUpdateSmoke) {
+          const backupFixtureSnapshot = await snapshotZipUpdateWorkspaces(appPage.webSocketDebuggerUrl);
+          const activeWorkspace = backupFixtureSnapshot?.workspaces?.find(
+            (workspace) => workspace.id === backupFixtureSnapshot.activeId,
+          );
+          if (!activeWorkspace || activeWorkspace.pairCount !== savedPairs.length) {
+            throw new Error(
+              `The Unicode ZIP update snapshot did not include the completed pre-update backup fixture: ${JSON.stringify(activeWorkspace)}.`,
+            );
+          }
+          zipUpdateWorkspaceSnapshot = backupFixtureSnapshot;
+        }
       }
       await stopApp(appProcess, appPage.webSocketDebuggerUrl);
       appProcess = undefined;
