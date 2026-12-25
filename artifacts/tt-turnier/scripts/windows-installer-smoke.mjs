@@ -4026,9 +4026,10 @@ try {
       await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl);
       console.log('The second standard Windows account saved and reopened its own tournament and recovery copy.');
     } else if (unicodeZipUpdateResumeSmoke) {
+      savedTournamentName = unicodeProfileTournamentName;
       savedPairs.splice(0, savedPairs.length,
-        ['Smoke Herren', 'Smoke Damen'],
-        ['Smoke Herren Zwei', 'Smoke Damen Zwei'],
+        unicodeProfilePlayerNames.slice(0, 2),
+        unicodeProfilePlayerNames.slice(2),
       );
       savedPlayerNames.splice(0, savedPlayerNames.length, ...savedPairs.flat());
       await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl, { verifyRecovery: false });

@@ -1539,6 +1539,15 @@ test('Unicode ZIP workspace fixtures clear stale pair-list text before filling p
   assert.match(secondaryWorkspace, /input-pair-list[\s\S]*setter\.call\(textarea, ''\)[\s\S]*input-pair-man/);
 });
 
+test('Unicode ZIP profile restart checks the tournament and player names it actually saved', () => {
+  const resumeBranchStart = source.indexOf('} else if (unicodeZipUpdateResumeSmoke) {');
+  const resumeBranchEnd = source.indexOf('\n    } else if ', resumeBranchStart + 1);
+  const resumeBranch = source.slice(resumeBranchStart, resumeBranchEnd);
+  assert.match(resumeBranch, /savedTournamentName = unicodeProfileTournamentName/);
+  assert.match(resumeBranch, /unicodeProfilePlayerNames\.slice\(0, 2\)/);
+  assert.match(resumeBranch, /unicodeProfilePlayerNames\.slice\(2\)/);
+});
+
 test('Unicode ZIP recovery snapshots include the completed pre-update backup fixture', () => {
   const backupCall = source.indexOf(
     'preUpdateBackup = await createPreUpdateBackup(appPage.webSocketDebuggerUrl);',
