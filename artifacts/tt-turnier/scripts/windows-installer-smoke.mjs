@@ -2339,6 +2339,7 @@ async function createPreUpdateBackup(webSocketUrl) {
 
   const fixture = await preparePreUpdateBackupFixture(webSocketUrl);
   const preparedTournament = await evaluatePage(webSocketUrl, activeTournamentExpression());
+  updateSavedTournamentExpectation(preparedTournament);
   const expected = {
     name: preparedTournament.name,
     playerNames: preparedTournament.players.map((player) => player.name),

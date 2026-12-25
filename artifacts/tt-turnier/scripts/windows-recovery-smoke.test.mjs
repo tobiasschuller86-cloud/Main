@@ -36,6 +36,10 @@ const preUpdateFixtureHelper = source.slice(
   source.indexOf('async function preparePreUpdateBackupFixture('),
   source.indexOf('async function readDisplayedGroupStandings('),
 );
+const createPreUpdateBackupHelper = source.slice(
+  source.indexOf('async function createPreUpdateBackup('),
+  source.indexOf('async function importPreUpdateBackup('),
+);
 const backupImportHelper = source.slice(
   source.indexOf('async function readDisplayedGroupStandings('),
   source.indexOf('async function verifyRecoveryCopy('),
@@ -1363,6 +1367,16 @@ test('the older-build export fixture contains linked knockout rounds, a result, 
   assert.ok(knockout.every((match) => [...match.side1, ...(match.side2 || [])].every((id) =>
     tournament.players.some((player) => player.id === id),
   )));
+});
+
+test('pre-update fixture refreshes restart expectations before exporting', () => {
+  const fixtureIndex = createPreUpdateBackupHelper.indexOf('const preparedTournament = await evaluatePage');
+  const expectationIndex = createPreUpdateBackupHelper.indexOf(
+    'updateSavedTournamentExpectation(preparedTournament)',
+    fixtureIndex,
+  );
+  const backupIndex = createPreUpdateBackupHelper.indexOf('const backupPath', fixtureIndex);
+  assert.ok(fixtureIndex >= 0 && expectationIndex > fixtureIndex && backupIndex > expectationIndex);
 });
 
 test('the older-backup check fails if the replaced tournament is absent from recovery history', async () => {
