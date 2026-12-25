@@ -3082,7 +3082,7 @@ async function restoreReplacementRecoveryCopyAfterUpdate(webSocketUrl) {
   console.log('The updated app restored the replacement tournament from recovery history with its own players, schedule, and completed match result, then returned to the baseline tournament.');
 }
 
-async function setRecoveryTargetByNameIfUnique(webSocketUrl) {
+async function setRecoveryTargetByName(webSocketUrl) {
   const result = await evaluatePage(
     webSocketUrl,
     `(() => {
@@ -3096,11 +3096,11 @@ async function setRecoveryTargetByNameIfUnique(webSocketUrl) {
           return [];
         }
       });
-      return matches.length === 1 ? JSON.stringify(matches[0]) : null;
+      return matches.length ? JSON.stringify(matches[0]) : null;
     })()`,
   );
   if (!result) {
-    throw new Error('Could not identify one recovery version by name after the Windows profile restarted.');
+    throw new Error('Could not identify a recovery version by name after the Windows profile restarted.');
   }
   recoveryTournamentSnapshot = result;
 }
@@ -4003,6 +4003,7 @@ try {
         savedTournamentName = `${firstAccountTournamentName} replacement`;
         recoveryTournamentName = firstAccountTournamentName;
       }
+      await setRecoveryTargetByName(appPage.webSocketDebuggerUrl);
       await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl);
       if (zipReturnSmoke) await verifySecondUsersTournamentIsNotVisible(appPage.webSocketDebuggerUrl);
       if (zipSecondReturnSmoke) await verifyFirstUsersTournamentIsNotVisible(appPage.webSocketDebuggerUrl);
@@ -4308,7 +4309,7 @@ try {
       unicodeZipSessionPlayerNames.slice(4, 6),
     );
     savedPlayerNames.splice(0, savedPlayerNames.length, ...unicodeZipSessionPlayerNames);
-    await setRecoveryTargetByNameIfUnique(appPage.webSocketDebuggerUrl);
+    await setRecoveryTargetByName(appPage.webSocketDebuggerUrl);
     windowsSessionExpectedSnapshot = JSON.parse(
       await readFile(join(process.cwd(), 'unicode-zip-session-expected.json'), 'utf8'),
     );

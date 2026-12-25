@@ -1506,6 +1506,22 @@ test('the existing ZIP replacement smoke expects the preserved tournament name',
   assert.match(restartBranch, /recoveryTournamentName = firstAccountTournamentName;/);
 });
 
+test('fresh ZIP update checks select the newest matching saved recovery version', () => {
+  const recoveryTargetHelper = source.slice(
+    source.indexOf('async function setRecoveryTargetByName('),
+    source.indexOf('async function waitForStableActiveTournament('),
+  );
+  const restartBranch = source.slice(
+    source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {'),
+    source.indexOf("if (zipReturnSmoke) await verifySecondUsersTournamentIsNotVisible", source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {')),
+  );
+  assert.match(recoveryTargetHelper, /return matches\.length \? JSON\.stringify\(matches\[0\]\) : null/);
+  assert.ok(
+    restartBranch.indexOf('await setRecoveryTargetByName') < restartBranch.indexOf('await verifyTournamentAfterRestart'),
+    'the fresh process must select a real stored recovery copy before checking its preview',
+  );
+});
+
 test('same-name recovery restore waits for a changed tournament marker', () => {
   assert.match(verifyRecoveryCopyHelper, /restored\?\.venue !== \$\{JSON\.stringify\(replacedTournament\.venue\)\}/);
   assert.match(verifyRecoveryCopyHelper, /Boolean\(button\) && !button\.disabled/);
