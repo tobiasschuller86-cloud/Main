@@ -395,10 +395,16 @@ test('the ZIP restart check requires exact Unicode tournament and player names',
     source.indexOf('async function verifyUnicodeTournamentNamesAfterRestart('),
     source.indexOf('async function verifyTournamentAfterWindowsSessionRestart('),
   );
-  const expectedPlayers = ['Müller, Anna', '小林 玲奈', 'Zoë Müller', '李 明'];
+  const expectedTournamentName = 'Turnier 東京 – Münster 2026 replacement';
+  const expectedPlayers = [
+    'Recovery version Müller, Anna',
+    'Recovery version 小林 玲奈',
+    'Recovery version Zoë Müller',
+    'Recovery version 李 明',
+  ];
   const context = vm.createContext({
-    zipUnicodeTournamentName: 'Turnier 東京 – Münster 2026',
-    zipUnicodePlayerNames: expectedPlayers,
+    savedTournamentName: expectedTournamentName,
+    savedPlayerNames: expectedPlayers,
     activeTournamentExpression: () => 'window.savedTournament',
     evaluatePage: async (_url, expression) => {
       if (expression.includes('window.savedTournament')) {
@@ -416,7 +422,7 @@ test('the ZIP restart check requires exact Unicode tournament and player names',
   });
   vm.runInContext(`${helper}\nglobalThis.check = verifyUnicodeTournamentNamesAfterRestart;`, context);
 
-  context.savedTournament = { name: 'Turnier 東京 – Münster 2026', players: expectedPlayers.map((name) => ({ name })) };
+  context.savedTournament = { name: expectedTournamentName, players: expectedPlayers.map((name) => ({ name })) };
   await context.check('synthetic-devtools-url');
   context.savedTournament.players[0].name = 'Müller,  Anna';
   await assert.rejects(context.check('synthetic-devtools-url'), /non-ASCII tournament or player names changed/);

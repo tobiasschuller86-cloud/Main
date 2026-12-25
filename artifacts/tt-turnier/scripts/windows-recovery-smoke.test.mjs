@@ -1548,6 +1548,14 @@ test('Unicode ZIP profile restart checks the tournament and player names it actu
   assert.match(resumeBranch, /unicodeProfilePlayerNames\.slice\(2\)/);
 });
 
+test('Unicode ZIP restart checks the current imported tournament name and players', () => {
+  const unicodeRestartStart = source.indexOf('async function verifyUnicodeTournamentNamesAfterRestart(');
+  const unicodeRestartEnd = source.indexOf('\nasync function ', unicodeRestartStart + 1);
+  const unicodeRestart = source.slice(unicodeRestartStart, unicodeRestartEnd);
+  assert.match(unicodeRestart, /names\.tournament !== savedTournamentName/);
+  assert.match(unicodeRestart, /JSON\.stringify\(names\.players\) !== JSON\.stringify\(savedPlayerNames\)/);
+});
+
 test('Unicode ZIP recovery snapshots include the completed pre-update backup fixture', () => {
   const backupCall = source.indexOf(
     'preUpdateBackup = await createPreUpdateBackup(appPage.webSocketDebuggerUrl);',

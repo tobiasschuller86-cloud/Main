@@ -3287,8 +3287,8 @@ async function verifyUnicodeTournamentNamesAfterRestart(webSocketUrl) {
     })()`,
   );
   if (
-    names.tournament !== zipUnicodeTournamentName ||
-    JSON.stringify(names.players) !== JSON.stringify(zipUnicodePlayerNames)
+    names.tournament !== savedTournamentName ||
+    JSON.stringify(names.players) !== JSON.stringify(savedPlayerNames)
   ) {
     throw new Error(
       `The non-ASCII tournament or player names changed after the ZIP app restarted: ${JSON.stringify(names)}.`,
@@ -3297,7 +3297,7 @@ async function verifyUnicodeTournamentNamesAfterRestart(webSocketUrl) {
   await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"link-participants\"]')?.click()");
   await waitForPageValue(
     webSocketUrl,
-    `${JSON.stringify(zipUnicodePlayerNames)}.every((name) => document.body.innerText.includes(name))`,
+    `${JSON.stringify(savedPlayerNames)}.every((name) => document.body.innerText.includes(name))`,
     true,
     'The reopened ZIP app did not display the exact non-ASCII player names',
   );
