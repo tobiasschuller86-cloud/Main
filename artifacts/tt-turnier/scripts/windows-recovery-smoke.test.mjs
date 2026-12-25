@@ -1430,6 +1430,15 @@ test('the backup compatibility check fails when imported scores do not produce t
   );
 });
 
+test('group standings smoke waits for rendered navigation before clicking after reload', () => {
+  const clickIndex = backupImportHelper.indexOf('?.click()');
+  assert.ok(clickIndex > 0, 'the standings navigation click must remain in the smoke helper');
+  assert.match(
+    backupImportHelper.slice(0, clickIndex),
+    /await waitForPageValue\([\s\S]*link-groups/,
+  );
+});
+
 test('the installed-app smoke exports before updating and imports after the updated reinstall', () => {
   const exportCall = source.indexOf('preUpdateBackup = await createPreUpdateBackup(appPage.webSocketDebuggerUrl);');
   const rejectedUpdateCall = source.indexOf('await rejectInterruptedInstalledAppUpdate();');

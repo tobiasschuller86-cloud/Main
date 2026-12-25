@@ -2257,6 +2257,12 @@ async function preparePreUpdateBackupFixture(webSocketUrl) {
 }
 
 async function readDisplayedGroupStandings(webSocketUrl, groupId) {
+  await waitForPageValue(
+    webSocketUrl,
+    "Boolean(document.querySelector('[data-testid=\"link-groups\"]'))",
+    true,
+    'The app did not display the group navigation for the imported fixture',
+  );
   await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"link-groups\"]')?.click()");
   await waitForPageValue(
     webSocketUrl,
