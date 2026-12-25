@@ -2835,6 +2835,11 @@ async function verifyRecoveryCopy(webSocketUrl, { restore = false, requireOlder 
     const replacedTournamentName = savedTournamentName;
     const workspaceSnapshot = await evaluatePage(webSocketUrl, tournamentWorkspaceSnapshotExpression());
     const replacedTournament = await evaluatePage(webSocketUrl, activeTournamentExpression());
+    const restoreCompletionExpression = `(() => {
+      const restored = ${activeTournamentExpression()};
+      return restored?.name === ${JSON.stringify(recoveryTournamentName)}
+        && restored?.venue !== ${JSON.stringify(replacedTournament.venue)};
+    })()`;
     await evaluatePage(
       webSocketUrl,
       `(() => {
@@ -2844,9 +2849,25 @@ async function verifyRecoveryCopy(webSocketUrl, { restore = false, requireOlder 
     );
     await waitForPageValue(
       webSocketUrl,
-      `${activeTournamentExpression()}?.name === ${JSON.stringify(recoveryTournamentName)}`,
+      `Boolean(document.querySelector('[data-testid="backup-similar-name-warning"]')) || ${restoreCompletionExpression}`,
       true,
-      'The updated app could preview but not load the saved recovery copy',
+      'The updated app could preview but not load the saved recovery copy or show its name-review warning',
+    );
+    const similarNamesNeedReview = await evaluatePage(
+      webSocketUrl,
+      "Boolean(document.querySelector('[data-testid=\"backup-similar-name-warning\"]'))",
+    );
+    if (similarNamesNeedReview) {
+      await evaluatePage(
+        webSocketUrl,
+        "document.querySelector('[data-testid=\"button-confirm-backup-import\"]')?.click()",
+      );
+    }
+    await waitForPageValue(
+      webSocketUrl,
+      restoreCompletionExpression,
+      true,
+      'The updated app could preview but not load the selected recovery copy data',
     );
     const restoredWorkspaceSnapshot = await evaluatePage(webSocketUrl, tournamentWorkspaceSnapshotExpression());
     if (

@@ -44,6 +44,10 @@ const backupImportHelper = source.slice(
   source.indexOf('async function readDisplayedGroupStandings('),
   source.indexOf('async function verifyRecoveryCopy('),
 );
+const verifyRecoveryCopyHelper = source.slice(
+  source.indexOf('async function verifyRecoveryCopy('),
+  source.indexOf('async function restoreRecoveryCopyAfterUpdate('),
+);
 const importedBackupRestartHelper = source.slice(
   source.indexOf('async function verifyImportedPreUpdateBackupAfterRestart('),
   source.indexOf('async function createOlderRecoveryVersion('),
@@ -172,6 +176,7 @@ function harness({
             if (mutatePreview) active = { ...active, matches: [] };
           } } : null;
         }
+        if (selector.includes('backup-similar-name-warning')) return null;
         if (selector.includes('button-confirm-backup-import')) {
           return { click() {
             actions.push('restore');
@@ -534,6 +539,7 @@ test('real distinct recovery import creates three distinct versions and leaves b
         return recovery[index] ? { click() { preview = structuredClone(recovery[index]); } } : null;
       }
       if (selector.includes('button-import-backup')) return route === 'settings' ? {} : null;
+      if (selector.includes('backup-similar-name-warning')) return null;
       if (selector.includes('button-confirm-backup-import')) {
         return (pendingImport || preview) ? {
           click() {
@@ -1451,6 +1457,12 @@ test('group standings smoke waits for rendered navigation before clicking after 
     backupImportHelper.slice(0, clickIndex),
     /await waitForPageValue\([\s\S]*link-groups/,
   );
+});
+
+test('same-name recovery restore waits for a changed tournament marker', () => {
+  assert.match(verifyRecoveryCopyHelper, /restored\?\.venue !== \$\{JSON\.stringify\(replacedTournament\.venue\)\}/);
+  assert.match(verifyRecoveryCopyHelper, /backup-similar-name-warning/);
+  assert.match(verifyRecoveryCopyHelper, /await waitForPageValue\(\s*webSocketUrl,\s*restoreCompletionExpression/);
 });
 
 test('the installed-app smoke exports before updating and imports after the updated reinstall', () => {
