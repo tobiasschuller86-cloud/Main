@@ -3240,6 +3240,11 @@ async function verifyTournamentAfterRestart(webSocketUrl, { verifyRecovery = tru
     throw new Error(
       `Tournament or completed match data was missing after restarting the installed app: ${JSON.stringify({
         savedState,
+        expectedName: savedTournamentName,
+        expectedPlayers: savedPlayerNames,
+        expectedPairCount: savedPairs.length,
+        matchesEqual: sameJsonValue(savedState.matches, savedMatchesSnapshot),
+        matchEqual: sameJsonValue(savedState.match, savedMatchSnapshot),
         expectedMatches: savedMatchesSnapshot,
         expectedMatch: savedMatchSnapshot,
       })}`,
