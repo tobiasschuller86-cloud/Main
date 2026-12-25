@@ -1539,14 +1539,16 @@ test('Unicode ZIP workspace fixtures clear stale pair-list text before filling p
   assert.match(secondaryWorkspace, /input-pair-list[\s\S]*setter\.call\(textarea, ''\)[\s\S]*input-pair-man/);
 });
 
-test('Windows smoke closes orphaned app processes before releasing the ZIP executable', () => {
+test('Windows smoke closes same-user app processes before releasing the ZIP executable', () => {
   const stopAppStart = source.indexOf('async function stopApp(');
   const processLookupStart = source.indexOf('function getRunningAppProcessIds()', stopAppStart);
   const processLookupEnd = source.indexOf('\nasync function terminateAppAbruptly(', processLookupStart);
   const processHelpers = source.slice(stopAppStart, processLookupEnd);
   assert.match(processHelpers, /getRunningAppProcessIds\(\)/);
   assert.match(processHelpers, /taskkill/);
-  assert.match(processHelpers, /executablePath[\s\S]*ExecutablePath/);
+  assert.match(processHelpers, /debuggingArgument = '--remote-debugging-port=/);
+  assert.match(processHelpers, /CommandLine -like/);
+  assert.match(processHelpers, /GetOwnerSid/);
   assert.match(processHelpers, /did not release its executable after being closed/);
 });
 
