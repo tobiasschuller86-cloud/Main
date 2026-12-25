@@ -787,6 +787,13 @@ test('both update paths create a second recovery version before stopping the old
   assert.match(source, /console\.log\('The installed app saved the tournament, schedule, and completed match result\.'\);\s*await createRecoveryCopyThroughImport\(appPage\.webSocketDebuggerUrl, \{ sameName: true \}\);\s*await createOlderRecoveryVersion\(appPage\.webSocketDebuggerUrl\);\s*await terminateAppAbruptly\(appProcess\);/);
 });
 
+test('same-name recovery imports wait for the replacement player list before checking the schedule', () => {
+  assert.match(createRecoveryHelper, /const importedPlayerSnapshot = JSON\.stringify\(\s*importedTournament\.players\.map\(\(\{ id, name \}\) => \(\{ id, name \}\)\)/);
+  assert.match(createRecoveryHelper, /const importCompletionExpression = distinctTournamentData/);
+  assert.match(createRecoveryHelper, /imported\?\.players\?\.map\(\(\{ id, name \}\) => \(\{ id, name \}\)\)/);
+  assert.match(createRecoveryHelper, /await waitForPageValue\(\s*webSocketUrl,\s*importCompletionExpression,\s*true/);
+});
+
 test('both Windows update paths run the restore check after checking active data', () => {
   const zipSwitch = source.indexOf('executablePath = updatedZipExecutablePath;');
   const zipRestore = source.indexOf('await restoreRecoveryCopyAfterUpdate(appPage.webSocketDebuggerUrl);');

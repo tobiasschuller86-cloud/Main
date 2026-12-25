@@ -1961,6 +1961,16 @@ async function createRecoveryCopyThroughImport(
       matches: distinctMatches,
     } : {}),
   };
+  const importedPlayerSnapshot = JSON.stringify(
+    importedTournament.players.map(({ id, name }) => ({ id, name })),
+  );
+  const importCompletionExpression = distinctTournamentData
+    ? `(() => {
+        const imported = ${activeTournamentExpression()};
+        return imported?.name === ${JSON.stringify(importedTournament.name)}
+          && JSON.stringify(imported?.players?.map(({ id, name }) => ({ id, name }))) === ${JSON.stringify(importedPlayerSnapshot)};
+      })()`
+    : `${activeTournamentExpression()}?.name === ${JSON.stringify(importedTournament.name)}`;
   const backupPath = join(
     await mkdtemp(join(tmpdir(), 'tt-turnier-recovery-smoke-')),
     'replacement-tournament.json',
@@ -2012,9 +2022,11 @@ async function createRecoveryCopyThroughImport(
   );
   await waitForPageValue(
     webSocketUrl,
-    `${activeTournamentExpression()}?.name === ${JSON.stringify(importedTournament.name)}`,
+    importCompletionExpression,
     true,
-    'The replacement backup was not imported for the recovery-copy check',
+    distinctTournamentData
+      ? 'The replacement backup did not save its distinct players for the recovery-copy check'
+      : 'The replacement backup was not imported for the recovery-copy check',
   );
 
   const importedState = distinctTournamentData
