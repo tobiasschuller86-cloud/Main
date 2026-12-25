@@ -952,11 +952,11 @@ async function stopApp(appProcess, webSocketUrl) {
 function getRunningAppProcessIds() {
   const script = [
     '$ErrorActionPreference = "Stop"',
-    '$currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    `$expectedPath = ${shortcutPathForPowerShell(executablePath)}`,
     `$processIds = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='Tischtennis-Turnier.exe'" |`,
+    '  Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals($expectedPath, [StringComparison]::OrdinalIgnoreCase) } |',
     '  ForEach-Object {',
-    '    $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid',
-    '    if ($owner.Sid -eq $currentSid) { $_.ProcessId }',
+    '    $_.ProcessId',
     '  })',
     'ConvertTo-Json -InputObject $processIds -Compress',
   ].join('\n');

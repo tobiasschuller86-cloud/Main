@@ -1568,14 +1568,14 @@ test('Unicode ZIP recovery snapshots include the completed pre-update backup fix
   assert.match(source.slice(backupCall, snapshotRefresh), /activeWorkspace\.pairCount !== savedPairs\.length/);
 });
 
-test('Windows smoke closes same-user app processes before releasing the ZIP executable', () => {
+test('Windows smoke closes app processes from the ZIP executable before releasing it', () => {
   const stopAppStart = source.indexOf('async function stopApp(');
   const processLookupStart = source.indexOf('function getRunningAppProcessIds()', stopAppStart);
   const processLookupEnd = source.indexOf('\nasync function terminateAppAbruptly(', processLookupStart);
   const processHelpers = source.slice(stopAppStart, processLookupEnd);
   assert.match(processHelpers, /getRunningAppProcessIds\(\)/);
   assert.match(processHelpers, /taskkill/);
-  assert.match(processHelpers, /GetOwnerSid/);
+  assert.match(processHelpers, /ExecutablePath\.Equals\(\$expectedPath, \[StringComparison\]::OrdinalIgnoreCase\)/);
   assert.match(processHelpers, /did not release its executable after being closed/);
 });
 
