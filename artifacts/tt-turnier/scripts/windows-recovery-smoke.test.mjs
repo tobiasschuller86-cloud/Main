@@ -32,6 +32,10 @@ const activeTournamentHelper = source.slice(
   source.indexOf('function activeTournamentExpression('),
   source.indexOf('function delay('),
 );
+const sameJsonValueHelper = source.slice(
+  source.indexOf('function sameJsonValue('),
+  source.indexOf('function tournamentWorkspaceSnapshotExpression('),
+);
 const preUpdateFixtureHelper = source.slice(
   source.indexOf('async function preparePreUpdateBackupFixture('),
   source.indexOf('async function readDisplayedGroupStandings('),
@@ -1482,6 +1486,15 @@ test('the first restart snapshot waits for storage normalization to settle', () 
   );
   assert.match(restartHelper, /await waitForStableActiveTournament\(webSocketUrl\)/);
   assert.match(source, /stableReads >= 5/);
+});
+
+test('restart data comparison ignores object-key order but preserves array order', () => {
+  const sameJsonValue = vm.runInNewContext(`${sameJsonValueHelper}\nsameJsonValue`);
+  assert.equal(sameJsonValue(
+    [{ id: 'match-1', sets: [{ p1: 11, p2: 8 }] }],
+    [{ sets: [{ p2: 8, p1: 11 }], id: 'match-1' }],
+  ), true);
+  assert.equal(sameJsonValue(['first', 'second'], ['second', 'first']), false);
 });
 
 test('same-name recovery restore waits for a changed tournament marker', () => {

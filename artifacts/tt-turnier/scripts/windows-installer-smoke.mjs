@@ -274,6 +274,21 @@ function activeTournamentExpression() {
   })()`;
 }
 
+function sameJsonValue(left, right) {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left)
+      && Array.isArray(right)
+      && left.length === right.length
+      && left.every((value, index) => sameJsonValue(value, right[index]));
+  }
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const leftKeys = Object.keys(left).sort();
+  const rightKeys = Object.keys(right).sort();
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key, index) => key === rightKeys[index] && sameJsonValue(left[key], right[key]));
+}
+
 function tournamentWorkspaceSnapshotExpression() {
   return `(() => {
     const index = JSON.parse(localStorage.getItem('tt-turnier-workspaces-v1') || 'null');
@@ -3174,9 +3189,9 @@ async function verifyTournamentAfterRestart(webSocketUrl, { verifyRecovery = tru
     savedState.name !== savedTournamentName ||
     !savedPlayerNames.every((name) => savedState.players.includes(name)) ||
     savedState.pairs !== savedPairs.length ||
-    JSON.stringify(savedState.matches) !== JSON.stringify(savedMatchesSnapshot) ||
+    !sameJsonValue(savedState.matches, savedMatchesSnapshot) ||
     !savedMatchSnapshot ||
-    JSON.stringify(savedState.match) !== JSON.stringify(savedMatchSnapshot)
+    !sameJsonValue(savedState.match, savedMatchSnapshot)
   ) {
     throw new Error(
       `Tournament or completed match data was missing after restarting the installed app: ${JSON.stringify({
