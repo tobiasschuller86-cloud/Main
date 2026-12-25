@@ -1415,6 +1415,8 @@ async function verifyFailedZipReplacementRecovery() {
   appProcess = launchApp();
   appPage = await waitForAppPage(appProcess);
   await verifyRunningAppVersion(appPage.webSocketDebuggerUrl, expectedZipVersion, expectedArchiveName);
+  recoveryTournamentName ??= savedTournamentName;
+  await setRecoveryTargetByName(appPage.webSocketDebuggerUrl);
   await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl);
   console.log(
     `The prior app was restored after ${expectedArchiveName} failed to launch; the saved tournament, schedule, and completed result reopened.`,

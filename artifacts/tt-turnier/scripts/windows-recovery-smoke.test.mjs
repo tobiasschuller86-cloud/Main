@@ -1520,6 +1520,15 @@ test('fresh ZIP update checks select the newest matching saved recovery version'
     restartBranch.indexOf('await setRecoveryTargetByName') < restartBranch.indexOf('await verifyTournamentAfterRestart'),
     'the fresh process must select a real stored recovery copy before checking its preview',
   );
+  const failedReplacementStart = source.indexOf('async function verifyFailedZipReplacementRecovery()');
+  const failedReplacementEnd = source.indexOf('\nasync function ', failedReplacementStart + 1);
+  const failedReplacementRecovery = source.slice(failedReplacementStart, failedReplacementEnd);
+  assert.match(failedReplacementRecovery, /recoveryTournamentName \?\?= savedTournamentName;/);
+  assert.ok(
+    failedReplacementRecovery.indexOf('await setRecoveryTargetByName') <
+      failedReplacementRecovery.indexOf('await verifyTournamentAfterRestart'),
+    'failed ZIP replacement recovery must initialize the saved recovery target before checking its copy',
+  );
 });
 
 test('same-name recovery restore waits for a changed tournament marker', () => {
