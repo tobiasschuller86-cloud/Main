@@ -176,7 +176,7 @@ function harness({
             if (mutatePreview) active = { ...active, matches: [] };
           } } : null;
         }
-        if (selector.includes('backup-similar-name-warning')) return null;
+        if (selector.includes('backup-similar-name-warning') || selector.includes('backup-import-error')) return null;
         if (selector.includes('button-confirm-backup-import')) {
           return { click() {
             actions.push('restore');
@@ -539,7 +539,7 @@ test('real distinct recovery import creates three distinct versions and leaves b
         return recovery[index] ? { click() { preview = structuredClone(recovery[index]); } } : null;
       }
       if (selector.includes('button-import-backup')) return route === 'settings' ? {} : null;
-      if (selector.includes('backup-similar-name-warning')) return null;
+      if (selector.includes('backup-similar-name-warning') || selector.includes('backup-import-error')) return null;
       if (selector.includes('button-confirm-backup-import')) {
         return (pendingImport || preview) ? {
           click() {
@@ -1461,7 +1461,9 @@ test('group standings smoke waits for rendered navigation before clicking after 
 
 test('same-name recovery restore waits for a changed tournament marker', () => {
   assert.match(verifyRecoveryCopyHelper, /restored\?\.venue !== \$\{JSON\.stringify\(replacedTournament\.venue\)\}/);
+  assert.match(verifyRecoveryCopyHelper, /Boolean\(button\) && !button\.disabled/);
   assert.match(verifyRecoveryCopyHelper, /backup-similar-name-warning/);
+  assert.match(verifyRecoveryCopyHelper, /backup-import-error/);
   assert.match(verifyRecoveryCopyHelper, /await waitForPageValue\(\s*webSocketUrl,\s*restoreCompletionExpression/);
 });
 

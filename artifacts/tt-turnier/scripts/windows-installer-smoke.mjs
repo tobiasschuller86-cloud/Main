@@ -2840,6 +2840,15 @@ async function verifyRecoveryCopy(webSocketUrl, { restore = false, requireOlder 
       return restored?.name === ${JSON.stringify(recoveryTournamentName)}
         && restored?.venue !== ${JSON.stringify(replacedTournament.venue)};
     })()`;
+    await waitForPageValue(
+      webSocketUrl,
+      `(() => {
+        const button = document.querySelector('[data-testid="button-confirm-backup-import"]');
+        return Boolean(button) && !button.disabled;
+      })()`,
+      true,
+      'The selected recovery copy did not render an enabled restore button',
+    );
     await evaluatePage(
       webSocketUrl,
       `(() => {
@@ -2849,10 +2858,19 @@ async function verifyRecoveryCopy(webSocketUrl, { restore = false, requireOlder 
     );
     await waitForPageValue(
       webSocketUrl,
-      `Boolean(document.querySelector('[data-testid="backup-similar-name-warning"]')) || ${restoreCompletionExpression}`,
+      `Boolean(document.querySelector('[data-testid="backup-similar-name-warning"]'))
+        || Boolean(document.querySelector('[data-testid="backup-import-error"]'))
+        || ${restoreCompletionExpression}`,
       true,
       'The updated app could preview but not load the saved recovery copy or show its name-review warning',
     );
+    const importError = await evaluatePage(
+      webSocketUrl,
+      "document.querySelector('[data-testid=\"backup-import-error\"]')?.textContent.trim() || ''",
+    );
+    if (importError) {
+      throw new Error(`The recovery-copy import reported an error: ${importError}`);
+    }
     const similarNamesNeedReview = await evaluatePage(
       webSocketUrl,
       "Boolean(document.querySelector('[data-testid=\"backup-similar-name-warning\"]'))",
@@ -2862,6 +2880,19 @@ async function verifyRecoveryCopy(webSocketUrl, { restore = false, requireOlder 
         webSocketUrl,
         "document.querySelector('[data-testid=\"button-confirm-backup-import\"]')?.click()",
       );
+      await waitForPageValue(
+        webSocketUrl,
+        `Boolean(document.querySelector('[data-testid="backup-import-error"]')) || ${restoreCompletionExpression}`,
+        true,
+        'The recovery copy remained unchanged after confirming its similar player names',
+      );
+      const repeatedImportError = await evaluatePage(
+        webSocketUrl,
+        "document.querySelector('[data-testid=\"backup-import-error\"]')?.textContent.trim() || ''",
+      );
+      if (repeatedImportError) {
+        throw new Error(`The recovery-copy import reported an error after name review: ${repeatedImportError}`);
+      }
     }
     await waitForPageValue(
       webSocketUrl,
