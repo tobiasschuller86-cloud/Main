@@ -1531,6 +1531,15 @@ test('fresh ZIP update checks select the newest matching saved recovery version'
   );
 });
 
+test('Unicode ZIP workspace fixtures clear stale pair-list text before filling pair members', () => {
+  const secondaryWorkspaceStart = source.indexOf('async function createUnicodeZipSecondaryWorkspace(');
+  const secondaryWorkspaceEnd = source.indexOf('\nasync function ', secondaryWorkspaceStart + 1);
+  const secondaryWorkspace = source.slice(secondaryWorkspaceStart, secondaryWorkspaceEnd);
+  assert.ok(secondaryWorkspace.indexOf("document.querySelector('[data-testid=\"input-pair-list\"]')") <
+    secondaryWorkspace.indexOf("await fillInput(webSocketUrl, '[data-testid=\"input-pair-man\"]'"));
+  assert.match(secondaryWorkspace, /setter\.call\(textarea, ''\)/);
+});
+
 test('same-name recovery restore waits for a changed tournament marker', () => {
   assert.match(verifyRecoveryCopyHelper, /restored\?\.venue !== \$\{JSON\.stringify\(replacedTournament\.venue\)\}/);
   assert.match(verifyRecoveryCopyHelper, /Boolean\(button\) && !button\.disabled/);

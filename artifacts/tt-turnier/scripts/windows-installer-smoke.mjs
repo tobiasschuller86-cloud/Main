@@ -1800,6 +1800,18 @@ async function createUnicodeZipSecondaryWorkspace(webSocketUrl) {
     'The Unicode ZIP update smoke test did not create its second tournament workspace',
   );
   await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"button-add-first-pair\"]')?.click()");
+  await evaluatePage(
+    webSocketUrl,
+    `(() => {
+      const textarea = document.querySelector('[data-testid="input-pair-list"]');
+      if (!textarea) throw new Error('The Unicode ZIP update smoke test could not find its pair-list field.');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(textarea, '');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      textarea.dispatchEvent(new Event('change', { bubbles: true }));
+      return textarea.value;
+    })()`,
+  );
   await fillInput(webSocketUrl, '[data-testid="input-pair-man"]', unicodeZipSecondaryPlayerNames[0]);
   await fillInput(webSocketUrl, '[data-testid="input-pair-woman"]', unicodeZipSecondaryPlayerNames[1]);
   await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"button-save-pair\"]')?.click()");
