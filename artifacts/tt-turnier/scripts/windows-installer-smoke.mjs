@@ -50,6 +50,8 @@ const archiveNameArgumentIndex = process.argv.indexOf('--archive-name');
 const expectedArchiveName = archiveNameArgumentIndex === -1
   ? undefined
   : process.argv[archiveNameArgumentIndex + 1];
+const explorerRecoveryEntryPattern =
+  String.raw`^wiederherstellung-01-\d{4}-\d{2}-\d{2}(?:\.json)?$`;
 const startMenuShortcutTemplateArgumentIndex = process.argv.indexOf('--start-menu-shortcut-template');
 const startMenuShortcutTemplatePath = startMenuShortcutTemplateArgumentIndex !== -1
   ? resolve(process.argv[startMenuShortcutTemplateArgumentIndex + 1] || '')
@@ -3497,7 +3499,7 @@ async function verifyRecoveryHistoryArchiveInExplorer(webSocketUrl) {
           $zipFolder = $shell.NameSpace($archivePath)
           if (-not $zipFolder) { throw 'Windows File Explorer could not open the recovery ZIP.' }
           $items = @($zipFolder.Items())
-          if ($items.Count -ne 1 -or $items[0].Name -notmatch '^wiederherstellung-01-\\d{4}-\\d{2}-\\d{2}\\.json$') {
+          if ($items.Count -ne 1 -or $items[0].Name -notmatch '${explorerRecoveryEntryPattern}') {
             throw "Windows File Explorer did not show the expected legacy backup entry: $($items.Name -join ', ')"
           }
           Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList ('"' + $archivePath + '"')
@@ -3532,8 +3534,13 @@ async function verifyRecoveryHistoryArchiveInExplorer(webSocketUrl) {
     }
 
     const jsonFiles = (await readdir(extractionDirectory)).filter((name) => /\.json$/i.test(name));
-    if (jsonFiles.length !== 1) {
-      throw new Error(`Expected one extracted recovery JSON file, found ${jsonFiles.length}.`);
+    if (
+      jsonFiles.length !== 1 ||
+      !/^wiederherstellung-01-\d{4}-\d{2}-\d{2}\.json$/i.test(jsonFiles[0])
+    ) {
+      throw new Error(
+        `Expected one extracted legacy recovery JSON file with its complete name, found ${jsonFiles.join(', ')}.`,
+      );
     }
     for (const fileName of jsonFiles) {
       let backup;

@@ -7,6 +7,7 @@ declare global {
       loadTournamentStorage: () => { ok: boolean; raw?: string | null; message?: string };
       saveTournamentStorage: (snapshot: string) => { ok: boolean; message?: string };
       getAppVersion: () => Promise<string>;
+      fetchPublicHtml: (url: string) => Promise<string>;
       checkForUpdate: (releaseNotesUrl: string) => Promise<{
         status: 'available' | 'current' | 'rate-limited' | 'unavailable' | 'unsupported';
         retryAfterMs?: number;

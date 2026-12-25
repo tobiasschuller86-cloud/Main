@@ -16,6 +16,7 @@ const playerSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   club: z.string().optional(),
+  playingClass: z.string().optional(),
   category: z.enum(['men', 'women']),
   groupId: z.string(),
 });
@@ -92,6 +93,7 @@ const backupFieldLabels: Record<string, string> = {
   legacyParticipantNames: 'Teilnehmernamen',
   id: 'ID',
   club: 'Verein',
+  playingClass: 'Spielklasse',
   category: 'Kategorie',
   groupId: 'Gruppe',
   menPlayerId: 'Herren-Spieler',

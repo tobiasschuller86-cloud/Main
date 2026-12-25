@@ -1251,13 +1251,23 @@ test('the Windows ZIP smoke opens and extracts a legacy recovery archive through
   const helperEnd = source.indexOf('\nasync function waitForConcurrentPrivacyPeer(', helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = source.slice(helperStart, helperEnd);
+  const explorerEntryPattern = source.match(
+    /const explorerRecoveryEntryPattern\s*=\s*String\.raw`([^`]+)`;/,
+  )?.[1];
+  assert.ok(explorerEntryPattern, 'the Explorer entry pattern should be defined once for the smoke check');
+  const explorerEntryName = new RegExp(explorerEntryPattern);
+  assert.equal(explorerEntryName.test('wiederherstellung-01-2026-12-25'), true);
+  assert.equal(explorerEntryName.test('wiederherstellung-01-2026-12-25.json'), true);
+  assert.equal(explorerEntryName.test('wiederherstellung-02-2026-12-25'), false);
 
   assert.match(helper, /localStorage\.setItem\('tt-turnier-recovery-v1', raw\)/);
   assert.match(helper, /Page\.reload/);
   assert.match(helper, /button-download-recovery-history/);
   assert.match(helper, /Shell\.Application/);
+  assert.match(helper, /-notmatch '\$\{explorerRecoveryEntryPattern\}'/);
   assert.match(helper, /Start-Process -FilePath .*explorer\.exe/);
   assert.match(helper, /Expand-Archive/);
+  assert.ok(helper.includes(String.raw`!/^wiederherstellung-01-\d{4}-\d{2}-\d{2}\.json$/i.test(jsonFiles[0])`));
   assert.match(helper, /JSON\.parse\(await readFile/);
   assert.match(helper, /backup\?\.format !== 'tt-turnier-backup'/);
   assert.match(source, /if \(!zipUpdateSmoke\) \{\s*await verifyRecoveryHistoryArchiveInExplorer\(appPage\.webSocketDebuggerUrl\);\s*\}/);

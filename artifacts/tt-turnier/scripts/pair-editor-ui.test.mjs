@@ -381,6 +381,38 @@ test('the pair editor keeps edits and corrected pasted names usable after storag
     () => cdp.evaluate(`document.querySelector('[data-testid="input-pair-list"]') !== null`),
     'the bulk pair editor for live spelling hints',
   );
+  await cdp.evaluate(`window.__pairImportFetchedUrl = '';
+    window.ttTurnierDesktop = {
+      fetchPublicHtml: async (url) => {
+        window.__pairImportFetchedUrl = url;
+        return '<table><caption>Import von der Website</caption>'
+          + '<tr><td>URL Spieler<br>URL Spielerin</td>'
+          + '<td>TTC Nord<br>DJK Süd</td>'
+          + '<td>Bezirksliga<br>Verbandsklasse</td></tr></table>';
+      },
+    };`);
+  await clickElement(cdp, '[data-testid="input-pair-import-url"]');
+  await replaceFocusedText(cdp, 'https://example.test/meldeliste');
+  await clickElement(cdp, '[data-testid="button-fetch-pair-url"]');
+  await waitFor(
+    () => cdp.evaluate(`document.querySelector('[data-testid="pair-paste-preview"]') !== null`),
+    'the public website import preview',
+  );
+  assert.equal(
+    await cdp.evaluate(`window.__pairImportFetchedUrl`),
+    'https://example.test/meldeliste',
+    'the entered website URL must reach the desktop HTML fetch bridge',
+  );
+  assert.ok(
+    await cdp.evaluate(`document.querySelector('[data-testid="pair-paste-preview-rows"]')?.textContent.includes('TTC Nord')
+      && document.querySelector('[data-testid="pair-paste-preview-rows"]')?.textContent.includes('Verbandsklasse')`),
+    'the website response should be parsed into the preview with each player detail',
+  );
+  await clickElementOnce(cdp, '[data-testid="button-cancel-pair-preview"]');
+  await waitFor(
+    () => cdp.evaluate(`document.querySelector('[data-testid="input-pair-list"]') !== null`),
+    'the pair editor after cancelling the website preview',
+  );
   await clickElement(cdp, '[data-testid="input-pair-list"]');
   await replaceFocusedText(cdp, 'Moriz Alt;Neue Spielerin\nNora Neu;Nils Neu');
   await waitFor(
@@ -453,6 +485,111 @@ test('the pair editor keeps edits and corrected pasted names usable after storag
     [['Mario Neu', 'Neue Spielerin'], ['Nora Neu', 'Nils Neu']],
     'the corrected multiline paste should save both pairs',
   );
+
+  await clickElement(cdp, '[data-testid="button-add-pair"]');
+  await waitFor(() => cdp.evaluate(`document.querySelector('[data-testid="input-pair-import-html"]') !== null`), 'the HTML import fields');
+  const pairCountBeforeHtmlImport = await cdp.evaluate(`JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)})).pairs.length`);
+  const duplicateHtml = '<table><caption>Unpassende Tabelle</caption><tr><td>Irrelevant A<br>Irrelevant B</td><td>Club A<br>Club B</td><td>Klasse A<br>Klasse B</td></tr></table>'
+    + '<table><caption>Herren und Damen</caption><tr><th>Namen</th><th>Verein</th><th>Spielklasse</th></tr>'
+    + '<tr><td>Max Original<br>Nora Neu</td><td>TTC Nord<br>DJK Süd</td><td>Bezirksliga<br>Verbandsklasse</td></tr></table>';
+  await setRawTextareaValue(cdp, '[data-testid="input-pair-import-html"]', duplicateHtml);
+  await clickElement(cdp, '[data-testid="button-parse-pair-html"]');
+  await waitFor(() => cdp.evaluate(`document.querySelector('[data-testid="pair-paste-preview"]') !== null`), 'the parsed HTML import preview');
+  assert.equal(await cdp.evaluate(`document.querySelectorAll('[data-testid="select-pair-import-table"] option').length`), 2);
+  await cdp.evaluate(`(() => {
+    const select = document.querySelector('[data-testid="select-pair-import-table"]');
+    const propsKey = Object.keys(select).find((key) => key.startsWith('__reactProps$'));
+    select[propsKey].onChange({ target: { value: '1' } });
+  })()`);
+  assert.equal(await cdp.evaluate(`document.querySelector('[data-testid="select-pair-import-table"]').value`), '1');
+  assert.ok(await cdp.evaluate(`document.querySelector('[data-testid="pair-paste-preview-rows"]')?.textContent.includes('TTC Nord')
+    && document.querySelector('[data-testid="pair-paste-preview-rows"]')?.textContent.includes('Verbandsklasse')`));
+  await clickElementOnce(cdp, '[data-testid="button-confirm-pair-paste"]');
+  await waitFor(() => cdp.evaluate(`document.querySelector('[data-testid="duplicate-name-warning"]') !== null`), 'duplicate names to be reported before importing');
+  assert.equal(await cdp.evaluate(`JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)})).pairs.length`), pairCountBeforeHtmlImport);
+
+  const invalidHtml = '<table><caption>Import mit fehlerhafter Zeile</caption>'
+    + '<tr><td>Import Herr<br>Import Dame</td><td>TTC Ost<br>TTC West</td><td>Landesliga<br>Oberliga</td></tr>'
+    + '<tr><td>Fehler Herr<br>Fehler Dame</td><td>Club A<br>Club B</td><td>Nur eine Klasse</td></tr></table>';
+  await setRawTextareaValue(cdp, '[data-testid="input-pair-import-html"]', invalidHtml);
+  await clickElement(cdp, '[data-testid="button-parse-pair-html"]');
+  await waitFor(() => cdp.evaluate(`document.querySelector('[data-testid="pair-paste-preview-rows"]')?.textContent.includes('Spielklassen erwartet')`), 'the malformed row to appear in the preview');
+  await clickElementOnce(cdp, '[data-testid="button-confirm-pair-paste"]');
+  await waitFor(() => cdp.evaluate(`document.querySelector('[data-testid="pair-paste-warning"]')?.textContent.includes('Zeile 2')`), 'the malformed row warning');
+  assert.equal(await cdp.evaluate(`JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)})).pairs.length`), pairCountBeforeHtmlImport);
+  await clickElementOnce(cdp, '[data-testid="button-cancel-pair-preview"]');
+
+  const rawTableCells = '<th>Leopold Hermann<br/>Emma Dietl</th>'
+    + '<td>DJK Hafner Straubing<br/>DJK Hafner Straubing</td>'
+    + '<td>Herren A<br/>Damen A</td>';
+  await setRawTextareaValue(cdp, '[data-testid="input-pair-import-html"]', rawTableCells);
+  await clickElement(cdp, '[data-testid="button-parse-pair-html"]');
+  await waitFor(() => cdp.evaluate(`document.querySelector('[data-testid="pair-paste-preview"]') !== null`), 'the pasted table-cell fragment preview');
+  assert.ok(await cdp.evaluate(`document.querySelector('[data-testid="pair-paste-preview-rows"]')?.textContent.includes('Leopold Hermann')
+    && document.querySelector('[data-testid="pair-paste-preview-rows"]')?.textContent.includes('DJK Hafner Straubing')
+    && document.querySelector('[data-testid="pair-paste-preview-rows"]')?.textContent.includes('Damen A')`));
+  assert.equal(await cdp.evaluate(`JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)})).pairs.length`), pairCountBeforeHtmlImport);
+  await clickElementOnce(cdp, '[data-testid="button-cancel-pair-preview"]');
+
+  const validHtml = '<table><caption>Import bestätigt</caption>'
+    + '<script>window.__pairImportTestScriptRan = true</script>'
+    + '<tr><th>Leopold Hermann<br/>Emma Dietl</th>'
+    + '<td>DJK Hafner Straubing<br/>DJK Hafner Straubing</td>'
+    + '<td>Herren A<br/>Damen A</td></tr></table>';
+  await setRawTextareaValue(cdp, '[data-testid="input-pair-import-html"]', validHtml);
+  await clickElement(cdp, '[data-testid="button-parse-pair-html"]');
+  await waitFor(() => cdp.evaluate(`document.querySelector('[data-testid="pair-paste-preview"]') !== null`), 'the corrected import preview');
+  assert.equal(await cdp.evaluate(`window.__pairImportTestScriptRan`), undefined, 'pasted HTML scripts must stay inert');
+  assert.equal(await cdp.evaluate(`JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)})).pairs.length`), pairCountBeforeHtmlImport);
+  await clickElementOnce(cdp, '[data-testid="button-confirm-pair-paste"]');
+  await waitFor(() => cdp.evaluate(`!document.querySelector('[data-testid="input-pair-import-html"]')`), 'the confirmed HTML pairs to save');
+  const importedDetails = await cdp.evaluate(`(() => {
+    const tournament = JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)}));
+    const pair = tournament.pairs.at(-1);
+    const players = [pair.menPlayerId, pair.womenPlayerId].map((id) => tournament.players.find((player) => player.id === id));
+    return players.map(({ name, club, playingClass }) => ({ name, club, playingClass }));
+  })()`);
+  assert.deepEqual(importedDetails, [
+    { name: 'Leopold Hermann', club: 'DJK Hafner Straubing', playingClass: 'Herren A' },
+    { name: 'Emma Dietl', club: 'DJK Hafner Straubing', playingClass: 'Damen A' },
+  ]);
+  const importedRosterColumns = await cdp.evaluate(`(() => {
+    const pairId = JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)})).pairs.at(-1).id;
+    const cells = [...document.querySelector('[data-testid="row-pair-' + pairId + '"]').querySelectorAll('td')];
+    return {
+      headers: [...document.querySelectorAll('.participants-table thead th')].map((cell) => cell.textContent.trim()),
+      club: cells[2]?.textContent.trim(),
+      playingClass: cells[3]?.textContent.trim(),
+    };
+  })()`);
+  assert.deepEqual(importedRosterColumns.headers.slice(0, 4), ['Nr.', 'Gemeldetes Paar', 'Verein', 'Spielklasse']);
+  assert.ok(importedRosterColumns.club.includes('DJK Hafner Straubing'));
+  assert.ok(!importedRosterColumns.club.includes('Herren A') && !importedRosterColumns.club.includes('Damen A'));
+  assert.ok(importedRosterColumns.playingClass.includes('Herren A') && importedRosterColumns.playingClass.includes('Damen A'));
+  assert.ok(!importedRosterColumns.playingClass.includes('DJK Hafner Straubing'));
+  assert.ok(await cdp.evaluate(`document.querySelector('[data-testid="row-pair-' + JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)})).pairs.at(-1).id + '"]')?.textContent.includes('DJK Hafner Straubing')
+    && document.querySelector('[data-testid="row-pair-' + JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)})).pairs.at(-1).id + '"]')?.textContent.includes('Damen A')`));
+  const importedPairId = await cdp.evaluate(`JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)})).pairs.at(-1).id`);
+  await clickElement(cdp, `[data-testid="button-edit-pair-${importedPairId}"]`);
+  await waitFor(() => cdp.evaluate(`document.querySelector('[data-testid="input-pair-man-club"]') !== null`), 'the imported pair editor with separate person fields');
+  await clickElement(cdp, '[data-testid="input-pair-man-club"]');
+  await replaceFocusedText(cdp, 'TTC Mitte');
+  await clickElement(cdp, '[data-testid="input-pair-woman-class"]');
+  await replaceFocusedText(cdp, 'Kreisklasse');
+  await clickElement(cdp, '[data-testid="button-save-pair"]');
+  await waitFor(() => cdp.evaluate(`!document.querySelector('[data-testid="input-pair-man-club"]')`), 'the independently edited person details to save');
+  const editedImportedDetails = await cdp.evaluate(`(() => {
+    const tournament = JSON.parse(localStorage.getItem(${JSON.stringify(storageKey)}));
+    const pair = tournament.pairs.find(({ id }) => id === ${JSON.stringify(importedPairId)});
+    return [pair.menPlayerId, pair.womenPlayerId].map((id) => {
+      const player = tournament.players.find((candidate) => candidate.id === id);
+      return { name: player.name, club: player.club, playingClass: player.playingClass };
+    });
+  })()`);
+  assert.deepEqual(editedImportedDetails, [
+    { name: 'Leopold Hermann', club: 'TTC Mitte', playingClass: 'Herren A' },
+    { name: 'Emma Dietl', club: 'DJK Hafner Straubing', playingClass: 'Kreisklasse' },
+  ]);
 });
 
 test('registered player names retain intentional spaces in rosters and standings', async (t) => {
@@ -1626,10 +1763,10 @@ test('pair editor dismissals preserve roster warnings and saves update them', as
     qualifiersPerGroup: 2,
     phase: 'groups',
     players: [
-      { id: 'm1', name: longNames.m1, category: 'men', groupId: 'g1' },
-      { id: 'w1', name: longNames.w1, category: 'women', groupId: 'g1' },
-      { id: 'm2', name: longNames.m2, category: 'men', groupId: 'g1' },
-      { id: 'w2', name: longNames.w2, category: 'women', groupId: 'g1' },
+      { id: 'm1', name: longNames.m1, club: 'TTC Nord', playingClass: 'Herren A', category: 'men', groupId: 'g1' },
+      { id: 'w1', name: longNames.w1, club: 'DJK Süd', playingClass: 'Damen A', category: 'women', groupId: 'g1' },
+      { id: 'm2', name: longNames.m2, club: 'TSV Mitte', playingClass: 'Herren B', category: 'men', groupId: 'g1' },
+      { id: 'w2', name: longNames.w2, club: 'TTC West', playingClass: 'Damen B', category: 'women', groupId: 'g1' },
     ],
     pairs: [
       { id: 'pair-1', menPlayerId: 'm1', womenPlayerId: 'w1', groupId: 'g1' },
@@ -1734,6 +1871,15 @@ test('pair editor dismissals preserve roster warnings and saves update them', as
       && document.querySelector('[data-testid="monitor-player-m1"]') !== null`),
     'the long-name match and player rankings on the monitor',
   );
+  const monitorPlayerColumns = await cdp.evaluate(`(() => {
+    const headers = [...document.querySelector('[data-testid="monitor-ranking-men"] thead').querySelectorAll('th')]
+      .map((cell) => cell.textContent.trim());
+    const cells = [...document.querySelector('[data-testid="monitor-player-m1"]').querySelectorAll('td')];
+    return { headers, player: cells.map((cell) => cell.textContent.trim()) };
+  })()`);
+  assert.deepEqual(monitorPlayerColumns.headers, ['Nr.', 'Spieler', 'Verein', 'Spielklasse', 'Siege']);
+  assert.equal(monitorPlayerColumns.player[2], 'TTC Nord');
+  assert.equal(monitorPlayerColumns.player[3], 'Herren A');
   const narrowMonitorLayout = await cdp.evaluate(`(() => {
     const names = [
       ...document.querySelectorAll('.monitor-match-team .pair-names > span'),

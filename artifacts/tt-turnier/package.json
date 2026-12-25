@@ -1,6 +1,6 @@
 {
   "name": "@workspace/tt-turnier",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "type": "module",
   "description": "Lokale Desktop-Turnierverwaltung für Tischtennis.",
@@ -17,7 +17,7 @@
     "test:windows-release-guidance-contract": "node --test scripts/windows-release-guidance.test.mjs",
     "test:windows-release-zip-guidance": "node --test scripts/windows-release-zip-guidance.test.mjs",
     "test:portable-zip-checks": "node --test scripts/portable-zip-checks.test.mjs",
-    "test:desktop-update": "node --test electron/update-check.test.cjs electron/external-links.test.cjs electron/release-config.test.cjs electron/windows-zip-update.test.cjs electron/durable-storage.test.cjs scripts/windows-recovery-smoke.test.mjs scripts/windows-overview-smoke.test.mjs scripts/windows-devtools-smoke.test.mjs scripts/windows-cli-smoke.test.mjs",
+    "test:desktop-update": "node --test electron/update-check.test.cjs electron/external-links.test.cjs electron/release-config.test.cjs electron/windows-zip-update.test.cjs electron/durable-storage.test.cjs electron/public-html-fetch.test.cjs scripts/windows-recovery-smoke.test.mjs scripts/windows-overview-smoke.test.mjs scripts/windows-devtools-smoke.test.mjs scripts/windows-cli-smoke.test.mjs",
     "test:settings-update-ui": "node --test scripts/settings-update-ui.test.mjs",
     "test:knockout-backup-ui": "node --test scripts/knockout-backup-ui.test.mjs",
     "test:pair-editor-ui": "node --test scripts/pair-editor-ui.test.mjs",
@@ -41,6 +41,7 @@
       "electron/update-check.cjs",
       "electron/windows-zip-update.cjs",
       "electron/durable-storage.cjs",
+      "electron/public-html-fetch.cjs",
       "dist/public/**/*"
     ],
     "extraFiles": [

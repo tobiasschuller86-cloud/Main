@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('ttTurnierDesktop', {
   loadTournamentStorage: () => ipcRenderer.sendSync('tt-turnier:load-storage'),
   saveTournamentStorage: (snapshot) => ipcRenderer.sendSync('tt-turnier:save-storage', snapshot),
   getAppVersion: () => ipcRenderer.invoke('tt-turnier:get-app-version'),
+  fetchPublicHtml: (url) => ipcRenderer.invoke('tt-turnier:fetch-public-html', url),
   checkForUpdate: (releaseNotesUrl) => ipcRenderer.invoke('tt-turnier:check-for-update', releaseNotesUrl),
   openExternal: (url) => ipcRenderer.invoke('tt-turnier:open-external', url),
   openCurrentAppFolder: () => ipcRenderer.invoke('tt-turnier:open-current-app-folder'),
