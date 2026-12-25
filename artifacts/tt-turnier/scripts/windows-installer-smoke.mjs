@@ -953,9 +953,7 @@ function getRunningAppProcessIds() {
   const script = [
     '$ErrorActionPreference = "Stop"',
     '$currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
-    `$debuggingArgument = '--remote-debugging-port=${debuggingPort}'`,
     `$processIds = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='Tischtennis-Turnier.exe'" |`,
-    '  Where-Object { $_.CommandLine -like "*$debuggingArgument*" } |',
     '  ForEach-Object {',
     '    $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid',
     '    if ($owner.Sid -eq $currentSid) { $_.ProcessId }',

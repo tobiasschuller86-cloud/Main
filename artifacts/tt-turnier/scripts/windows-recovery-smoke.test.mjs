@@ -1546,8 +1546,6 @@ test('Windows smoke closes same-user app processes before releasing the ZIP exec
   const processHelpers = source.slice(stopAppStart, processLookupEnd);
   assert.match(processHelpers, /getRunningAppProcessIds\(\)/);
   assert.match(processHelpers, /taskkill/);
-  assert.match(processHelpers, /debuggingArgument = '--remote-debugging-port=/);
-  assert.match(processHelpers, /CommandLine -like/);
   assert.match(processHelpers, /GetOwnerSid/);
   assert.match(processHelpers, /did not release its executable after being closed/);
 });
