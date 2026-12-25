@@ -56,6 +56,10 @@ const windowsSessionRestartHelper = source.slice(
   source.indexOf('async function captureWindowsSessionTournamentSnapshot('),
   source.indexOf('async function verifyFirstUsersTournamentIsNotVisible('),
 );
+const stableTournamentHelper = source.slice(
+  source.indexOf('async function waitForStableActiveTournament('),
+  source.indexOf('async function verifyTournamentAfterRestart('),
+);
 
 function harness({
   missingRecovery = false,
@@ -593,6 +597,10 @@ test('real distinct recovery import creates three distinct versions and leaves b
     savedMatchSnapshot: undefined,
     savedMatchesSnapshot: undefined,
     console: { log() {} },
+    setTimeout(callback) {
+      callback();
+      return 1;
+    },
     window: {},
     localStorage: makeLocalStorage(),
     document: makeDocument(),
@@ -661,6 +669,10 @@ test('real distinct recovery import creates three distinct versions and leaves b
     savedMatchSnapshot: undefined,
     savedMatchesSnapshot: undefined,
     console: { log() {} },
+    setTimeout(callback) {
+      callback();
+      return 1;
+    },
     window: {},
     localStorage: makeLocalStorage(),
     document: makeDocument(),
@@ -669,7 +681,7 @@ test('real distinct recovery import creates three distinct versions and leaves b
   followUpContext.waitForPageValue = async (_url, expression, expected, description) => {
     assert.equal(vm.runInContext(expression, followUpContext), expected, description);
   };
-  vm.runInContext(`${activeTournamentHelper}\n${helpers}`, followUpContext);
+  vm.runInContext(`${activeTournamentHelper}\n${stableTournamentHelper}\n${helpers}`, followUpContext);
   await followUpContext.verifyTournamentAfterRestart('test-page', { verifyRecovery: false });
 });
 
@@ -1461,6 +1473,15 @@ test('group standings smoke waits for rendered navigation before clicking after 
     backupImportHelper.slice(0, clickIndex),
     /await waitForPageValue\([\s\S]*link-groups/,
   );
+});
+
+test('the first restart snapshot waits for storage normalization to settle', () => {
+  const restartHelper = source.slice(
+    source.indexOf('async function verifyTournamentAfterRestart('),
+    source.indexOf('async function verifyUnicodeTournamentNamesAfterRestart('),
+  );
+  assert.match(restartHelper, /await waitForStableActiveTournament\(webSocketUrl\)/);
+  assert.match(source, /stableReads >= 5/);
 });
 
 test('same-name recovery restore waits for a changed tournament marker', () => {

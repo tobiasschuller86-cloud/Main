@@ -3090,9 +3090,28 @@ async function setRecoveryTargetByNameIfUnique(webSocketUrl) {
   recoveryTournamentSnapshot = result;
 }
 
+async function waitForStableActiveTournament(webSocketUrl) {
+  let previousRaw = null;
+  let stableReads = 0;
+  let latest = null;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    latest = await evaluatePage(webSocketUrl, activeTournamentExpression());
+    const raw = JSON.stringify(latest);
+    if (raw === previousRaw) {
+      stableReads += 1;
+      if (stableReads >= 5 && latest) return latest;
+    } else {
+      previousRaw = raw;
+      stableReads = 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('The active tournament did not stabilize in storage after the app restarted.');
+}
+
 async function verifyTournamentAfterRestart(webSocketUrl, { verifyRecovery = true } = {}) {
   if (!savedMatchSnapshot) {
-    const savedTournament = await evaluatePage(webSocketUrl, activeTournamentExpression());
+    const savedTournament = await waitForStableActiveTournament(webSocketUrl);
     const completedMatch = savedTournament?.matches?.find(
       (match) => match.stage === 'group' && match.status === 'completed' && !match.isBye,
     );
