@@ -1497,6 +1497,15 @@ test('restart data comparison ignores object-key order but preserves array order
   assert.equal(sameJsonValue(['first', 'second'], ['second', 'first']), false);
 });
 
+test('the existing ZIP replacement smoke expects the preserved tournament name', () => {
+  const restartBranch = source.slice(
+    source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {'),
+    source.indexOf("if (zipReturnSmoke) await verifySecondUsersTournamentIsNotVisible", source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {')),
+  );
+  assert.match(restartBranch, /else if \(zipExistingSmoke\) \{\s*savedTournamentName = firstAccountTournamentName;/);
+  assert.match(restartBranch, /recoveryTournamentName = firstAccountTournamentName;/);
+});
+
 test('same-name recovery restore waits for a changed tournament marker', () => {
   assert.match(verifyRecoveryCopyHelper, /restored\?\.venue !== \$\{JSON\.stringify\(replacedTournament\.venue\)\}/);
   assert.match(verifyRecoveryCopyHelper, /Boolean\(button\) && !button\.disabled/);

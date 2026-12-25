@@ -3996,6 +3996,9 @@ try {
         savedPairs[0] = [secondAccountPlayerNames[0], secondAccountPlayerNames[1]];
         savedPairs[1] = [secondAccountPlayerNames[2], secondAccountPlayerNames[3]];
         savedPlayerNames.splice(0, savedPlayerNames.length, ...savedPairs.flat());
+      } else if (zipExistingSmoke) {
+        savedTournamentName = firstAccountTournamentName;
+        recoveryTournamentName = firstAccountTournamentName;
       } else {
         savedTournamentName = `${firstAccountTournamentName} replacement`;
         recoveryTournamentName = firstAccountTournamentName;
