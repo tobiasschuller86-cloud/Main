@@ -1551,6 +1551,10 @@ test('ZIP account return selects its own saved workspace before checking recover
       returnBranch.indexOf('await setRecoveryTargetByName'),
   );
   assert.match(returnBranch, /selectTournamentWorkspaceByName\(appPage\.webSocketDebuggerUrl, savedTournamentName\)/);
+  assert.match(
+    returnBranch,
+    /verifyAccountBackupExport\(\s*appPage\.webSocketDebuggerUrl,\s*`\$\{firstAccountTournamentName\} replacement`/,
+  );
 });
 
 test('Unicode ZIP workspace fixtures clear stale pair-list text before filling pair members', () => {

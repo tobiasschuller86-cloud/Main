@@ -4089,7 +4089,7 @@ try {
       if (zipReturnSmoke) {
         await verifyAccountBackupExport(
           appPage.webSocketDebuggerUrl,
-          firstAccountTournamentName,
+          `${firstAccountTournamentName} replacement`,
           firstAccountPlayerNames,
           [secondAccountTournamentName, ...secondAccountPlayerNames],
         );
