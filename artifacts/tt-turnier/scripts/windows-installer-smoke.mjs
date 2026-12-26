@@ -607,7 +607,7 @@ async function inspectInstalledEntryPoints(expectedInstallDirectory = installDir
     '  "HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*"',
     ')',
     '$allRegistrations = @(Get-ItemProperty -Path $registryPaths -ErrorAction SilentlyContinue)',
-    '$registrations = @($allRegistrations | Where-Object { $_.DisplayName -eq "Tischtennis-Turnier" })',
+    '$registrations = @($allRegistrations | Where-Object { $_.DisplayName -match "^Tischtennis-Turnier(?:\\s|$)" })',
     'if ($registrations.Count -ne 1) { $similarRegistrations = @($allRegistrations | Where-Object { $_.DisplayName -like "*Tischtennis*" } | ForEach-Object { "$($_.DisplayName) at $($_.PSPath)" }); throw "Expected one Tischtennis-Turnier uninstall registration, found $($registrations.Count). Similar entries: $($similarRegistrations -join "; ")" }',
     '$registration = $registrations[0]',
     'if (-not $registration.InstallLocation -or -not [IO.Path]::GetFullPath($registration.InstallLocation).Equals([IO.Path]::GetFullPath($expectedInstall), [StringComparison]::OrdinalIgnoreCase)) { throw "The Windows uninstall registration does not identify the existing installation folder." }',
