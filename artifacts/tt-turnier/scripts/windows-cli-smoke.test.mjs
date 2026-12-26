@@ -1522,6 +1522,7 @@ test('a rejected installer update inspects Windows shortcuts and uninstall regis
   assert.match(inspection, /No Desktop shortcut targets the existing installed executable/);
   assert.match(inspection, /No Start Menu shortcut targets the existing installed executable/);
   assert.match(inspection, /InstallLocation/);
+  assert.match(inspection, /TrimEnd\(\[char\[\]\]/);
   assert.match(inspection, /UninstallString/);
   assert.match(inspection, /DisplayName -match "\^Tischtennis-Turnier/);
   assert.match(inspection, /Similar entries:/);
