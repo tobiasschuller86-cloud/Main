@@ -2117,7 +2117,7 @@ async function createRecoveryCopyThroughImport(
     throw new Error('The update recovery fixture did not retain its distinct players, schedule, and match result.');
   }
 
-  const recoveryContainsOriginal = await evaluatePage(
+  await waitForPageValue(
     webSocketUrl,
     `(() => {
       const stored = JSON.parse(localStorage.getItem('tt-turnier-recovery-v1') || 'null');
@@ -2129,10 +2129,9 @@ async function createRecoveryCopyThroughImport(
         }
       });
     })()`,
+    true,
+    'Replacing a tournament did not save its recovery copy',
   );
-  if (!recoveryContainsOriginal) {
-    throw new Error('Replacing a tournament did not save its recovery copy.');
-  }
   savedTournamentName = importedTournament.name;
   if (distinctTournamentData) updateSavedTournamentExpectation(importedState);
   await verifyRecoveryCopy(webSocketUrl);

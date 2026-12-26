@@ -1412,6 +1412,13 @@ test('the older-backup check fails if the replaced tournament is absent from rec
   );
 });
 
+test('the recovery-copy smoke waits for the imported recovery snapshot to persist', () => {
+  assert.match(
+    createRecoveryHelper,
+    /await waitForPageValue\([\s\S]*?Replacing a tournament did not save its recovery copy/,
+  );
+});
+
 test('the backup compatibility check fails when the updated app rejects the backup', async () => {
   await assert.rejects(
     backupImportHarness({ rejectBackup: true }).import(),
