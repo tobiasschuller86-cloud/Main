@@ -2596,12 +2596,26 @@ async function importPreUpdateBackup(webSocketUrl, backup) {
     files: [backup.path],
     nodeId: inputResult.nodeId,
   });
-  await waitForPageValue(
-    webSocketUrl,
-    "Boolean(document.querySelector('[data-testid=\"button-confirm-backup-import\"]'))",
-    true,
-    'The updated app rejected the pre-update backup or did not open it for confirmation',
-  );
+  try {
+    await waitForPageValue(
+      webSocketUrl,
+      "Boolean(document.querySelector('[data-testid=\"button-confirm-backup-import\"]'))",
+      true,
+      'The updated app rejected the pre-update backup or did not open it for confirmation',
+    );
+  } catch (error) {
+    const importState = await evaluatePage(
+      webSocketUrl,
+      `(() => ({
+        importError: document.querySelector('[data-testid="backup-import-error"]')?.innerText || null,
+        previewError: document.querySelector('[data-testid="backup-preview-import-error"]')?.innerText || null,
+        confirmButton: Boolean(document.querySelector('[data-testid="button-confirm-backup-import"]')),
+        settingsVisible: Boolean(document.querySelector('[data-testid="button-import-backup"]')),
+        fileInputValue: document.querySelector('[data-testid="input-import-backup-file"]')?.value || null,
+      }))()`,
+    );
+    throw new Error(`${error.message} Import state: ${JSON.stringify(importState)}.`);
+  }
   await evaluatePage(
     webSocketUrl,
     `(() => {

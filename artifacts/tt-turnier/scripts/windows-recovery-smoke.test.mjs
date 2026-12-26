@@ -1419,6 +1419,17 @@ test('the backup compatibility check fails when the updated app rejects the back
   );
 });
 
+test('a rejected pre-update backup reports the visible import state', () => {
+  const importHelper = source.slice(
+    source.indexOf('async function importPreUpdateBackup('),
+    source.indexOf('async function verifyImportedPreUpdateBackupAfterRestart('),
+  );
+  assert.match(importHelper, /backup-import-error/);
+  assert.match(importHelper, /backup-preview-import-error/);
+  assert.match(importHelper, /input-import-backup-file/);
+  assert.match(importHelper, /Import state:/);
+});
+
 test('the backup compatibility check fails when an imported player is missing', async () => {
   await assert.rejects(
     backupImportHarness({ missingPlayer: true }).import(),
