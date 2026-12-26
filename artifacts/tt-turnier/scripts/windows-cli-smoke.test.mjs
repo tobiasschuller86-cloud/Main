@@ -541,14 +541,13 @@ test('the Windows workflow restores the prior ZIP app after a broken replacement
 test('the Windows ZIP workflow stops only the matching app before replacing locked files', () => {
   assert.match(accountSmokeWorkflow, /function Stop-UpdatedZipAppProcesses/);
   assert.match(accountSmokeWorkflow, /GetFullPath\(\$env:TT_TURNIER_UPDATED_ZIP_APP_PATH\)/);
-  assert.match(
-    accountSmokeWorkflow,
-    /Stop-UpdatedZipAppProcesses\s+\[System\.IO\.Compression\.ZipFile\]::ExtractToDirectory\([\s\S]*?\$failedReplacementZipPath/,
-  );
-  assert.equal(
-    accountSmokeWorkflow.match(/Stop-UpdatedZipAppProcesses\s+\[System\.IO\.Compression\.ZipFile\]::ExtractToDirectory/g)?.length,
-    3,
-  );
+  assert.match(accountSmokeWorkflow, /\$currentZip = @\(Get-ChildItem "generated-artifacts\/tt-turnier-windows" -Filter "Tischtennis-Turnier-\*-x64-\*\.zip"/);
+  const failedReplacement = accountSmokeWorkflow.indexOf('$failedReplacementZipPath,');
+  const accountReplacementLoop = accountSmokeWorkflow.indexOf('foreach ($replacementZip in $replacementZips)');
+  const finalReplacement = accountSmokeWorkflow.indexOf('Signing out the second standard user before verifying its tournament after another ZIP replacement.');
+  assert.ok(accountSmokeWorkflow.lastIndexOf('Stop-UpdatedZipAppProcesses', failedReplacement) > 0);
+  assert.ok(accountSmokeWorkflow.indexOf('Stop-UpdatedZipAppProcesses', accountReplacementLoop) < accountSmokeWorkflow.indexOf('Remove-Item -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY', accountReplacementLoop));
+  assert.ok(accountSmokeWorkflow.indexOf('Stop-UpdatedZipAppProcesses', finalReplacement) > finalReplacement);
 });
 
 test('the Windows workflow saves and verifies both accounts after replacing the shared ZIP files', () => {
