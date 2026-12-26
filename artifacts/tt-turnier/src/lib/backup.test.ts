@@ -136,6 +136,27 @@ test('backup comparison reports changed and unchanged tournament settings', () =
   ]);
 });
 
+test('backups round-trip separate player clubs and classes while older players remain valid', () => {
+  const tournament = populatedTournament();
+  tournament.players[0] = { ...tournament.players[0], club: 'TTC Nord', playingClass: 'Bezirksliga' };
+  tournament.players[1] = { ...tournament.players[1], club: 'DJK Süd', playingClass: 'Verbandsklasse' };
+  const parsed = parseTournamentBackup(backupFor(tournament));
+  assert.equal(parsed.success, true);
+  if (parsed.success) {
+    assert.deepEqual(
+      parsed.tournament.players.slice(0, 2).map(({ club, playingClass }) => ({ club, playingClass })),
+      [
+        { club: 'TTC Nord', playingClass: 'Bezirksliga' },
+        { club: 'DJK Süd', playingClass: 'Verbandsklasse' },
+      ],
+    );
+  }
+
+  const legacyBackup = createTournamentBackup(populatedTournament(), exportedAt);
+  delete legacyBackup.tournament.players[0].club;
+  assert.equal(parseTournamentBackup(JSON.stringify(legacyBackup)).success, true);
+});
+
 function multiGroupKnockoutTournament(): Tournament {
   const groups = [
     { id: 'g1', name: 'Gruppe Ä' },

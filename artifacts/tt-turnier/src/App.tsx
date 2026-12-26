@@ -47,6 +47,7 @@ import {
   type Match,
   type MatchSide,
   type Player,
+  type PairPlayerDetails,
   type RegisteredPair,
   type SetScore,
   type Tournament,
@@ -77,6 +78,7 @@ import {
   type ImportedRecoveryCopy,
   type MissingPairBackupPlayer,
 } from '@/lib/backup';
+import { parsePairHtmlTables, type PairImportRow, type PairImportTable } from '@/lib/pair-import';
 
 const STORAGE_KEY = 'tt-turnier-state-v2';
 const LEGACY_STORAGE_KEY = 'tt-turnier-state-v1';
@@ -476,6 +478,10 @@ function AppView() {
   const [groupTab, setGroupTab] = useState<'fixtures' | 'standings'>('fixtures');
   const [menName, setMenName] = useState('');
   const [womenName, setWomenName] = useState('');
+  const [pairMenClub, setPairMenClub] = useState('');
+  const [pairWomenClub, setPairWomenClub] = useState('');
+  const [pairMenClass, setPairMenClass] = useState('');
+  const [pairWomenClass, setPairWomenClass] = useState('');
   const [pairClub, setPairClub] = useState('');
   const [duplicateNameWarning, setDuplicateNameWarning] = useState<{
     name: string;
@@ -486,6 +492,12 @@ function AppView() {
   const [missingPlayerName, setMissingPlayerName] = useState('');
   const [pastedPairs, setPastedPairs] = useState('');
   const [pairPastePreview, setPairPastePreview] = useState(false);
+  const [pastedPairHtml, setPastedPairHtml] = useState('');
+  const [pairImportTables, setPairImportTables] = useState<PairImportTable[]>([]);
+  const [selectedPairImportTable, setSelectedPairImportTable] = useState(0);
+  const [pairImportStatus, setPairImportStatus] = useState('');
+  const [pairImportLoading, setPairImportLoading] = useState(false);
+  const [pairImportUrl, setPairImportUrl] = useState('');
   const [pairPasteWarning, setPairPasteWarning] = useState('');
   const [similarNameWarnings, setSimilarNameWarnings] = useState<{ name: string; matches: string[] }[]>([]);
   const clearSimilarNameWarnings = () => setSimilarNameWarnings([]);
@@ -775,23 +787,82 @@ function AppView() {
       || findMissingPairPlayers(updatedTournament).length > 0;
     setModal(returnToRosterConflictAfterPairEditor && hasRosterIssues ? 'roster-conflict' : null);
     setReturnToRosterConflictAfterPairEditor(false);
+    setPairMenClub('');
+    setPairWomenClub('');
+    setPairMenClass('');
+    setPairWomenClass('');
     setPairClub('');
     setDuplicateNameWarning(null);
     setPairPastePreview(false);
     setPairPasteWarning('');
+    setPairImportTables([]);
+    setSelectedPairImportTable(0);
+    setPairImportStatus('');
+    setPairImportLoading(false);
+    setPairImportUrl('');
+    setPastedPairHtml('');
   }
   function openPair(pair?: RegisteredPair, returnToRosterConflict = false) {
     setEditingPair(pair || null);
-    setMenName(pair ? playerById(tournament, pair.menPlayerId)?.name ?? '' : '');
-    setWomenName(pair ? playerById(tournament, pair.womenPlayerId)?.name ?? '' : '');
-    setPairClub(pair ? playerById(tournament, pair.menPlayerId)?.club ?? '' : '');
+    const man = pair ? playerById(tournament, pair.menPlayerId) : undefined;
+    const woman = pair ? playerById(tournament, pair.womenPlayerId) : undefined;
+    setMenName(man?.name ?? '');
+    setWomenName(woman?.name ?? '');
+    setPairMenClub(man?.club ?? '');
+    setPairWomenClub(woman?.club ?? '');
+    setPairMenClass(man?.playingClass ?? '');
+    setPairWomenClass(woman?.playingClass ?? '');
+    setPairClub(man?.club && man.club === woman?.club ? man.club : '');
     setPastedPairs('');
     setPairPastePreview(false);
+    setPastedPairHtml('');
+    setPairImportTables([]);
+    setSelectedPairImportTable(0);
+    setPairImportStatus('');
+    setPairImportUrl('');
     setPairPasteWarning('');
     setDuplicateNameWarning(null);
     clearSimilarNameWarnings();
     setReturnToRosterConflictAfterPairEditor(returnToRosterConflict);
     setModal('pair');
+  }
+  function previewPairHtml(html: string) {
+    try {
+      const tables = parsePairHtmlTables(html);
+      if (!tables.length) {
+        setPairImportTables([]);
+        setPairImportStatus('Keine passende Tabelle gefunden. Erwartet werden je Zeile zwei Namen, Vereine und Spielklassen, jeweils durch <br> getrennt.');
+        return;
+      }
+      setPairImportTables(tables);
+      setSelectedPairImportTable(0);
+      setPastedPairs('');
+      setPairPasteWarning('');
+      setDuplicateNameWarning(null);
+      clearSimilarNameWarnings();
+      setPairPastePreview(true);
+      setPairImportStatus(`${tables.length} passende ${tables.length === 1 ? 'Tabelle' : 'Tabellen'} gefunden. Bitte Vorschau prüfen, bevor du Paare anmeldest.`);
+    } catch (error) {
+      setPairImportStatus(error instanceof Error ? error.message : 'Der HTML-Code konnte nicht gelesen werden.');
+    }
+  }
+  async function fetchPairHtmlFromUrl() {
+    if (!window.ttTurnierDesktop) {
+      setPairImportStatus('Der URL-Abruf ist nur in der Desktop-App verfügbar. Kopiere den Seitenquelltext und füge ihn unten ein.');
+      return;
+    }
+    setPairImportLoading(true);
+    setPairImportStatus('Öffentliche HTTPS-Seite wird sicher abgerufen …');
+    try {
+      const html = await window.ttTurnierDesktop.fetchPublicHtml(pairImportUrl);
+      setPastedPairHtml(html);
+      previewPairHtml(html);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Der Seitenabruf ist fehlgeschlagen.';
+      setPairImportStatus(`${detail} Du kannst stattdessen den HTML-Code der Seite einfügen.`);
+    } finally {
+      setPairImportLoading(false);
+    }
   }
   function openMissingPlayerRepair(pairId: string, category: 'men' | 'women') {
     setMissingPlayerTarget({ pairId, category });
@@ -838,16 +909,32 @@ function AppView() {
     });
   }
   function savePairs(allowSimilarNames = false, confirmPastePreview = false) {
-    if (!editingPair && pastedPairs.trim() && !confirmPastePreview) {
+    const hasImportedTable = pairImportTables.length > 0;
+    if (!editingPair && (pastedPairs.trim() || hasImportedTable) && !confirmPastePreview) {
       setPairPasteWarning('');
       setDuplicateNameWarning(null);
       clearSimilarNameWarnings();
       setPairPastePreview(true);
       return;
     }
-    const rows = pastedPairs.trim()
-      ? parsePairPasteRows(pastedPairs)
-      : [{ lineNumber: 1, names: [menName.trim(), womenName.trim()] }];
+    const rows: PairImportRow[] = hasImportedTable
+      ? pairImportTables[selectedPairImportTable]?.rows ?? []
+      : pastedPairs.trim()
+        ? parsePairPasteRows(pastedPairs).map((row) => ({
+          ...row,
+          names: [row.names[0] ?? '', row.names[1] ?? ''] as [string, string],
+          clubs: ['', ''] as [string, string],
+          classes: ['', ''] as [string, string],
+          ...(row.names.length !== 2 || row.names.some((name) => !name)
+            ? { error: 'Es werden genau zwei nichtleere Namen benötigt.' }
+            : {}),
+        }))
+        : [{
+          lineNumber: 1,
+          names: [menName.trim(), womenName.trim()],
+          clubs: ['', ''],
+          classes: ['', ''],
+        }];
     if (!rows.length) {
       setPairPastePreview(false);
       showToast('Bitte mindestens ein vollständiges Paar einfügen.');
@@ -860,13 +947,28 @@ function AppView() {
       return;
     }
     setPairPasteWarning('');
-    const invalidRow = rows.find((row) => row.names.length !== 2 || row.names.some((name) => !name));
+    const invalidRow = rows.find((row) => row.error || row.names.length !== 2 || row.names.some((name) => !name));
     if (invalidRow) {
-      setPairPastePreview(false);
+      setPairPastePreview(hasImportedTable);
       setDuplicateNameWarning(null);
-      showToast(`Zeile ${invalidRow.lineNumber}: genau zwei Namen mit Semikolon, | oder Tab trennen.`);
+      if (hasImportedTable) {
+        setPairPasteWarning(`Zeile ${invalidRow.lineNumber}: ${invalidRow.error ?? 'Es werden genau zwei Namen benötigt.'} Korrigiere die HTML-Tabelle oder wähle eine andere Tabelle.`);
+      } else {
+        showToast(`Zeile ${invalidRow.lineNumber}: genau zwei Namen mit Semikolon, | oder Tab trennen.`);
+      }
       return;
     }
+    const optionalText = (value: string) => value.trim() || undefined;
+    const detailsFor = (row: PairImportRow): PairPlayerDetails => ({
+      men: {
+        club: optionalText(hasImportedTable ? row.clubs[0] : pairMenClub),
+        playingClass: optionalText(hasImportedTable ? row.classes[0] : pairMenClass),
+      },
+      women: {
+        club: optionalText(hasImportedTable ? row.clubs[1] : pairWomenClub),
+        playingClass: optionalText(hasImportedTable ? row.classes[1] : pairWomenClass),
+      },
+    });
     const ignoredIds = editingPair ? [editingPair.menPlayerId, editingPair.womenPlayerId] : [];
     const taken = new Set(tournament.players
       .filter((player) => !ignoredIds.includes(player.id))
@@ -948,7 +1050,7 @@ function AppView() {
         tournament,
         editingPair.id,
         editedNames,
-        pairClub.trim() || undefined,
+        detailsFor(rows[0]),
         uid,
       );
       const updatedTournament = { ...tournament, players, pairs };
@@ -960,9 +1062,11 @@ function AppView() {
     }
 
     if (tournament.matches.length && !window.confirm('Paar hinzufügen und den vorhandenen Spielplan einschließlich laufender Spiele und aller Ergebnisse zurücksetzen?')) return;
-    const additions = rows.map(({ names: [manName, womanName] }) => {
-      const man: Player = { id: uid(), name: manName, club: pairClub.trim() || undefined, category: 'men', groupId: '' };
-      const woman: Player = { id: uid(), name: womanName, club: pairClub.trim() || undefined, category: 'women', groupId: '' };
+    const additions = rows.map((row) => {
+      const [manName, womanName] = row.names;
+      const details = detailsFor(row);
+      const man: Player = { id: uid(), name: manName.trim(), ...details.men, category: 'men', groupId: '' };
+      const woman: Player = { id: uid(), name: womanName.trim(), ...details.women, category: 'women', groupId: '' };
       return {
         players: [man, woman],
         pair: { id: uid(), menPlayerId: man.id, womenPlayerId: woman.id, groupId: '' } satisfies RegisteredPair,
@@ -1524,10 +1628,20 @@ function AppView() {
   const existingPairPlayerNames = tournament.players
     .filter((player) => !ignoredPairPlayerIds.includes(player.id))
     .map((player) => player.name);
+  const selectedImportedPairRows = pairImportTables[selectedPairImportTable]?.rows ?? [];
   const enteredPairNames = pastedPairs.trim()
     ? parsePairPasteRows(pastedPairs).flatMap((row) => row.names)
-    : [menName, womenName];
-  const pairPastePreviewRows = parsePairPasteRows(pastedPairs);
+    : pairImportTables.length
+      ? selectedImportedPairRows.flatMap((row) => row.names)
+      : [menName, womenName];
+  const pairPastePreviewRows: PairImportRow[] = pairImportTables.length
+    ? selectedImportedPairRows
+    : parsePairPasteRows(pastedPairs).map((row) => ({
+      ...row,
+      names: [row.names[0] ?? '', row.names[1] ?? ''] as [string, string],
+      clubs: [pairMenClub, pairWomenClub],
+      classes: [pairMenClass, pairWomenClass],
+    }));
   const liveSimilarNameSuggestions = modal === 'pair'
     ? findPlayerNameSuggestions(enteredPairNames, existingPairPlayerNames)
     : [];
@@ -1684,23 +1798,45 @@ function AppView() {
         <form onSubmit={(event) => { event.preventDefault(); savePairs(false, pairPastePreview); }}>
           {!pairPastePreview ? <>
             <div className="form-grid">
-              <div className="field full"><label htmlFor="mixed-pairs-list">{editingPair ? 'Ein Paar einfügen' : 'Mehrere Paare einfügen'}</label><textarea id="mixed-pairs-list" value={pastedPairs} onChange={(e) => { setPastedPairs(e.target.value); setPairPastePreview(false); setPairPasteWarning(''); clearSimilarNameWarnings(); }} placeholder={'Herrenfeld-Spieler\tDamenfeld-Spielerin\nMax Mustermann\tErika Beispiel'} data-testid="input-pair-list"/><div className="field-hint">{editingPair ? 'Beim Bearbeiten genau eine Zeile verwenden. Namen mit Tab, Semikolon oder | trennen.' : 'Eine Zeile pro Paar. Namen mit Tab, Semikolon oder | trennen. Jeder Name muss einmalig sein.'}</div></div>
+              <div className="field full"><label htmlFor="mixed-pairs-list">{editingPair ? 'Ein Paar einfügen' : 'Mehrere Paare einfügen'}</label><textarea id="mixed-pairs-list" value={pastedPairs} onChange={(e) => { setPastedPairs(e.target.value); setPairImportTables([]); setPairPastePreview(false); setPairPasteWarning(''); setPairImportStatus(''); clearSimilarNameWarnings(); }} placeholder={'Herrenfeld-Spieler\tDamenfeld-Spielerin\nMax Mustermann\tErika Beispiel'} data-testid="input-pair-list"/><div className="field-hint">{editingPair ? 'Beim Bearbeiten genau eine Zeile verwenden. Namen mit Tab, Semikolon oder | trennen.' : 'Eine Zeile pro Paar. Namen mit Tab, Semikolon oder | trennen. Jeder Name muss einmalig sein.'}</div></div>
               {!pastedPairs.trim() && <>
                 <Field label="Spieler aus dem Herrenfeld" value={menName} onChange={(value) => { setMenName(value); clearSimilarNameWarnings(); }} testId="input-pair-man"/>
                 <Field label="Spielerin aus dem Damenfeld" value={womenName} onChange={(value) => { setWomenName(value); clearSimilarNameWarnings(); }} testId="input-pair-woman"/>
               </>}
+              <Field label="Verein für beide (optional)" value={pairClub} onChange={(value) => { setPairClub(value); setPairMenClub(value); setPairWomenClub(value); }} testId="input-pair-club"/>
+              <Field label="Verein Herrenmitglied (optional)" value={pairMenClub} onChange={(value) => { setPairMenClub(value); setPairClub(''); }} testId="input-pair-man-club"/>
+              <Field label="Verein Damenmitglied (optional)" value={pairWomenClub} onChange={(value) => { setPairWomenClub(value); setPairClub(''); }} testId="input-pair-woman-club"/>
+              <Field label="Spielklasse Herrenmitglied (optional)" value={pairMenClass} onChange={setPairMenClass} testId="input-pair-man-class"/>
+              <Field label="Spielklasse Damenmitglied (optional)" value={pairWomenClass} onChange={setPairWomenClass} testId="input-pair-woman-class"/>
             </div>
-            <div style={{ marginTop: 12 }}><Field label="Verein (optional, gilt für beide)" value={pairClub} onChange={setPairClub} testId="input-pair-club"/></div>
+            <section aria-label="Paarliste aus Website importieren" style={{ marginTop: 18, padding: 12, border: '1px solid #dce5df', borderRadius: 8, background: '#f8faf8' }}>
+              <strong>Website oder Tabellen-HTML importieren</strong>
+              <div className="field-hint" style={{ marginTop: 4 }}>Unterstützt werden statische öffentliche Seiten. Anmeldungen, Cookies und JavaScript-Seiten werden nicht geladen.</div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'end', marginTop: 10 }}>
+                <div className="field" style={{ flex: 1 }}><label htmlFor="pair-import-url">Öffentliche HTTPS-Adresse</label><input id="pair-import-url" type="url" value={pairImportUrl} onChange={(event) => setPairImportUrl(event.target.value)} placeholder="https://beispiel.de/meldeliste" data-testid="input-pair-import-url"/></div>
+                <button type="button" className="btn btn-secondary" onClick={() => void fetchPairHtmlFromUrl()} disabled={pairImportLoading || !pairImportUrl.trim()} data-testid="button-fetch-pair-url">{pairImportLoading ? 'Lädt …' : 'Seite abrufen'}</button>
+              </div>
+              <div className="field" style={{ marginTop: 10 }}><label htmlFor="pair-import-html">Oder kopierten HTML-Code einfügen</label><textarea id="pair-import-html" value={pastedPairHtml} onChange={(event) => { setPastedPairHtml(event.target.value); setPairImportStatus(''); }} placeholder="<table>…</table>" data-testid="input-pair-import-html"/></div>
+              <button type="button" className="btn btn-secondary" style={{ marginTop: 8 }} onClick={() => previewPairHtml(pastedPairHtml)} disabled={!pastedPairHtml.trim()} data-testid="button-parse-pair-html">HTML auswerten</button>
+              {pairImportStatus && <p role="status" aria-live="polite" data-testid="pair-import-status" style={{ margin: '8px 0 0', fontSize: 12 }}>{pairImportStatus}</p>}
+            </section>
           </> : <section aria-label="Vorschau der Paarliste" data-testid="pair-paste-preview" style={{ padding: 12, border: '1px solid #dce5df', borderRadius: 8, background: '#f8faf8' }}>
             <strong data-testid="pair-paste-preview-count">{pairPastePreviewRows.length} {pairPastePreviewRows.length === 1 ? 'Paar' : 'Paare'} in der Vorschau</strong>
+            {pairImportTables.length > 1 && <div className="field" style={{ marginTop: 10 }}><label htmlFor="pair-import-table">Passende Tabelle auswählen</label><select id="pair-import-table" value={selectedPairImportTable} onChange={(event) => { setSelectedPairImportTable(Number(event.target.value)); setPairPasteWarning(''); setDuplicateNameWarning(null); }} data-testid="select-pair-import-table">{pairImportTables.map((table, index) => <option key={`${table.label}-${index}`} value={index}>{table.label} ({table.rows.length} Zeilen)</option>)}</select></div>}
             {pairPastePreviewRows.length
               ? <ol style={{ margin: '8px 0 0', paddingLeft: 24, display: 'grid', gap: 5 }} data-testid="pair-paste-preview-rows">
                 {pairPastePreviewRows.map((row, index) => <li key={`${row.lineNumber}-${index}`}>
-                  {row.names.map((name) => name || 'Leer').join(' · ')}
+                  <span>{row.names[0] || 'Name fehlt'} · {row.names[1] || 'Name fehlt'}</span>
+                  {(row.clubs.some(Boolean) || row.classes.some(Boolean)) && <>
+                    <span style={{ display: 'block' }}>Herren: {row.clubs[0] || 'Verein offen'} · {row.classes[0] || 'Klasse offen'}</span>
+                    <span style={{ display: 'block' }}>Damen: {row.clubs[1] || 'Verein offen'} · {row.classes[1] || 'Klasse offen'}</span>
+                  </>}
+                  {row.error && <strong style={{ display: 'block', color: '#9b352f' }}>Zeile {row.lineNumber}: {row.error}</strong>}
                 </li>)}
               </ol>
               : <p style={{ margin: '8px 0 0', fontSize: 12 }}>Keine Paarzeilen erkannt.</p>}
             <p style={{ margin: '8px 0 0', fontSize: 12, color: '#637169' }}>Die Meldeliste bleibt unverändert, bis du die Paare anmeldest.</p>
+            {pairImportStatus && <p role="status" data-testid="pair-import-status" style={{ margin: '8px 0 0', fontSize: 12 }}>{pairImportStatus}</p>}
           </section>}
           {pairPasteWarning && <div role="alert" aria-live="assertive" data-testid="pair-paste-warning" style={{ marginTop: 12, padding: 12, border: '1px solid #e5b35b', borderRadius: 8, background: '#fff8e8', color: '#593d0a', fontSize: 12, lineHeight: 1.5 }}>{pairPasteWarning}</div>}
           {liveSimilarNameSuggestions.length > 0 && <div role="status" aria-live="polite" data-testid="similar-name-suggestions" style={{ marginTop: 12, padding: '9px 11px', border: '1px solid #e5b35b', borderRadius: 8, background: '#fffaf0', color: '#593d0a', fontSize: 12, lineHeight: 1.5 }}>
@@ -2184,12 +2320,21 @@ function Participants({ tournament, onAdd, onEdit, onRemove, onRestoreMissingPla
     <div className="panel">
       <div className="panel-head"><div><div className="panel-title">Gemeldete Teams</div><div className="panel-note">{tournament.pairs.length} Mixed-Paare · {tournament.players.length} Spielerinnen und Spieler</div></div><span className="pill pill-info"><Users size={12}/>{tournament.pairs.length}</span></div>
       {tournament.pairs.length === 0 ? <div className="empty-state"><div className="empty-icon"><Users size={20}/></div><h3>Noch keine Mixed-Paare</h3><p>Melde pro Team eine Person aus dem Herrenfeld und eine Person aus dem Damenfeld an.</p><button className="btn btn-primary" onClick={onAdd} data-testid="button-add-empty-pair"><Plus size={14}/>Erstes Paar anmelden</button></div> :
-        <div className="table-wrap"><table className="data-table participants-table"><thead><tr><th>Nr.</th><th>Gemeldetes Paar</th><th>Verein</th><th></th></tr></thead><tbody>{tournament.pairs.map((pair, i) => {
+         <div className="table-wrap"><table className="data-table participants-table"><thead><tr><th>Nr.</th><th>Gemeldetes Paar</th><th>Verein</th><th>Spielklasse</th><th></th></tr></thead><tbody>{tournament.pairs.map((pair, i) => {
           const man = playerById(tournament, pair.menPlayerId);
           const woman = playerById(tournament, pair.womenPlayerId);
            const manName = man?.name ?? 'Fehlender Spieler';
            const womanName = woman?.name ?? 'Fehlende Spielerin';
-              return <tr key={pair.id} data-testid={`row-pair-${pair.id}`}><td className="rank">{String(i + 1).padStart(2, '0')}</td><td className="strong"><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><span className="avatar" style={{ display: 'inline-grid' }}>{womanName.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase()}</span><PairNames tournament={tournament} side={[pair.menPlayerId, pair.womenPlayerId]} className="pair-player-names" testId="pair-player-names"/></span></td><td>{man?.club || woman?.club || '—'}</td><td><div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}><button className="btn btn-quiet" onClick={() => onEdit(pair)} aria-label={`Paar ${womanName} und ${manName} bearbeiten`} data-testid={`button-edit-pair-${pair.id}`}><Pencil size={14}/></button><button className="btn btn-quiet" onClick={() => onRemove(pair)} aria-label={`Paar ${womanName} und ${manName} entfernen`} data-testid={`button-remove-pair-${pair.id}`}><Trash2 size={14}/></button></div></td></tr>;
+            const memberDetails = (menValue: string | undefined, womenValue: string | undefined) => {
+              if (!menValue && !womenValue) return '—';
+              return <div style={{ display: 'grid', gap: 3, fontSize: 12 }}>
+                <div><strong>Herren:</strong> {menValue || '—'}</div>
+                <div><strong>Damen:</strong> {womenValue || '—'}</div>
+              </div>;
+           };
+            const clubDetails = memberDetails(man?.club, woman?.club);
+            const classDetails = memberDetails(man?.playingClass, woman?.playingClass);
+            return <tr key={pair.id} data-testid={`row-pair-${pair.id}`}><td className="rank">{String(i + 1).padStart(2, '0')}</td><td className="strong"><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><span className="avatar" style={{ display: 'inline-grid' }}>{womanName.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase()}</span><PairNames tournament={tournament} side={[pair.menPlayerId, pair.womenPlayerId]} className="pair-player-names" testId="pair-player-names"/></span></td><td>{clubDetails}</td><td>{classDetails}</td><td><div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}><button className="btn btn-quiet" onClick={() => onEdit(pair)} aria-label={`Paar ${womanName} und ${manName} bearbeiten`} data-testid={`button-edit-pair-${pair.id}`}><Pencil size={14}/></button><button className="btn btn-quiet" onClick={() => onRemove(pair)} aria-label={`Paar ${womanName} und ${manName} entfernen`} data-testid={`button-remove-pair-${pair.id}`}><Trash2 size={14}/></button></div></td></tr>;
         })}</tbody></table></div>}
     </div>
      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 13, color: '#8a7579', fontSize: 11 }}><CircleHelp size={14}/>Doppelte Namen werden erkannt. Änderungen an angemeldeten Paaren setzen den Spielplan nach Bestätigung zurück.</div>
@@ -2289,7 +2434,7 @@ function MonitorMatchCard({ match, tournament }: { match: Match; tournament: Tou
 function MonitorRanking({ title, players, schleiferl }: { title: string; players: Player[]; schleiferl: Map<string, number> }) {
   return <section className="monitor-ranking" data-testid={`monitor-ranking-${title === 'Herrenfeld' ? 'men' : 'women'}`}>
     <div className="monitor-ranking-head"><h3>{title}</h3><span>{players.length}</span></div>
-    {players.length ? players.map((player, index) => <div className="monitor-player-row" key={player.id} data-testid={`monitor-player-${player.id}`}><span className="monitor-player-rank">{String(index + 1).padStart(2, '0')}</span><span className="monitor-player-name">{player.name}</span><strong className="monitor-player-score">{schleiferl.get(player.id) ?? 0}</strong></div>) : <div className="monitor-ranking-empty">Noch keine Teilnehmenden</div>}
+    {players.length ? <table className="monitor-player-table"><thead><tr><th scope="col">Nr.</th><th scope="col">Spieler</th><th scope="col">Verein</th><th scope="col">Spielklasse</th><th scope="col">Siege</th></tr></thead><tbody>{players.map((player, index) => <tr key={player.id} data-testid={`monitor-player-${player.id}`}><td className="monitor-player-rank">{String(index + 1).padStart(2, '0')}</td><td className="monitor-player-name">{player.name}</td><td>{player.club || '—'}</td><td>{player.playingClass || '—'}</td><td><strong className="monitor-player-score">{schleiferl.get(player.id) ?? 0}</strong></td></tr>)}</tbody></table> : <div className="monitor-ranking-empty">Noch keine Teilnehmenden</div>}
   </section>;
 }
 function Groups({ tournament, tab, setTab, onScore, onStartMatch, onAbortMatch, onSetTable, onGenerate, onKnockout }: { tournament: Tournament; tab: 'fixtures' | 'standings'; setTab: (tab: 'fixtures' | 'standings') => void; onScore: (match: Match) => void; onStartMatch: (match: Match) => void; onAbortMatch: (match: Match) => void; onSetTable: (match: Match, value: string) => void; onGenerate: () => void; onKnockout: () => void }) {

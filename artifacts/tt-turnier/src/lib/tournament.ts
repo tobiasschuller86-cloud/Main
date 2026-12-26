@@ -49,8 +49,14 @@ export type Player = {
   id: string;
   name: string;
   club?: string;
+  playingClass?: string;
   category: Category;
   groupId: string;
+};
+
+export type PairPlayerDetails = {
+  men: { club?: string; playingClass?: string };
+  women: { club?: string; playingClass?: string };
 };
 
 export type RegisteredPair = {
@@ -534,7 +540,7 @@ export function updateRegisteredPair(
   tournament: Pick<Tournament, 'players' | 'pairs'>,
   pairId: string,
   names: { men: string; women: string },
-  club: string | undefined,
+  details: string | PairPlayerDetails | undefined,
   createId: IdFactory,
 ): Pick<Tournament, 'players' | 'pairs'> {
   const pair = tournament.pairs.find((candidate) => candidate.id === pairId);
@@ -553,6 +559,17 @@ export function updateRegisteredPair(
     tournament.players.find((player) => player.id === pair.menPlayerId)?.name === names.men.trim()
     && tournament.players.find((player) => player.id === pair.womenPlayerId)?.name === names.women.trim()
   );
+  const playerDetails: PairPlayerDetails | undefined = typeof details === 'string'
+    ? { men: { club: details }, women: { club: details } }
+    : details;
+  const applyDetails = (player: Player, slot: 'men' | 'women'): Player => {
+    const values = playerDetails?.[slot];
+    if (!values) return player;
+    const updated = { ...player, ...values };
+    if ('club' in values && values.club === undefined) delete updated.club;
+    if ('playingClass' in values && values.playingClass === undefined) delete updated.playingClass;
+    return updated;
+  };
   const replacementPlayers: Player[] = [];
   const players = tournament.players.map((player) => {
     const slot = player.id === pair.menPlayerId
@@ -567,10 +584,15 @@ export function updateRegisteredPair(
       if (player.name === name) return player;
       const id = createId();
       updatedPlayerIds[slot] = id;
-      replacementPlayers.push({ ...player, id, name, club, groupId: namesUnchanged ? player.groupId : '' });
+      replacementPlayers.push(applyDetails({
+        ...player,
+        id,
+        name,
+        groupId: namesUnchanged ? player.groupId : '',
+      }, slot));
       return player;
     }
-    return { ...player, name, club, groupId: namesUnchanged ? player.groupId : '' };
+    return applyDetails({ ...player, name, groupId: namesUnchanged ? player.groupId : '' }, slot);
   });
   for (const slot of ['men', 'women'] as const) {
     if (
@@ -582,7 +604,7 @@ export function updateRegisteredPair(
     replacementPlayers.push({
       id,
       name: names[slot].trim(),
-      club,
+      ...(playerDetails?.[slot] ?? {}),
       category: slot,
       groupId: '',
     });

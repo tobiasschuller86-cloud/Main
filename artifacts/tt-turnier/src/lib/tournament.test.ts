@@ -760,6 +760,34 @@ test('editing only a pair club retains pair order, player IDs, and names', () =>
   );
 });
 
+test('editing a pair keeps separate club and playing-class details for both players', () => {
+  const tournament = savedTournament();
+  tournament.players[0] = { ...tournament.players[0], club: 'TTC Nord', playingClass: 'Bezirksliga' };
+  tournament.players[1] = { ...tournament.players[1], club: 'DJK Süd', playingClass: 'Verbandsklasse' };
+  const originalIds = tournament.pairs.map((pair) => [pair.menPlayerId, pair.womenPlayerId]);
+
+  const repaired = updateRegisteredPair(
+    tournament,
+    'pair-1',
+    { men: 'Max', women: 'Mia' },
+    {
+      men: { club: 'TTC Mitte', playingClass: 'Landesliga' },
+      women: { club: 'DJK West', playingClass: 'Oberliga' },
+    },
+    () => {
+      throw new Error('changing player details must not replace players');
+    },
+  );
+
+  assert.deepEqual(repaired.players.find((player) => player.id === 'm1'), {
+    id: 'm1', name: 'Max', club: 'TTC Mitte', playingClass: 'Landesliga', category: 'men', groupId: '',
+  });
+  assert.deepEqual(repaired.players.find((player) => player.id === 'w1'), {
+    id: 'w1', name: 'Mia', club: 'DJK West', playingClass: 'Oberliga', category: 'women', groupId: '',
+  });
+  assert.deepEqual(repaired.pairs.map((pair) => [pair.menPlayerId, pair.womenPlayerId]), originalIds);
+});
+
 test('editing a pair replaces a missing player reference with a registered player', () => {
   const tournament = savedTournament();
   tournament.pairs[0] = { ...tournament.pairs[0], womenPlayerId: 'missing-woman' };

@@ -538,6 +538,18 @@ test('the Windows workflow restores the prior ZIP app after a broken replacement
   assert.match(source, /await verifyTournamentAfterRestart\(appPage\.webSocketDebuggerUrl\)/);
 });
 
+test('the Windows ZIP workflow stops only the matching app before replacing locked files', () => {
+  assert.match(accountSmokeWorkflow, /function Stop-UpdatedZipAppProcesses/);
+  assert.match(accountSmokeWorkflow, /GetFullPath\(\$env:TT_TURNIER_UPDATED_ZIP_APP_PATH\)/);
+  assert.match(accountSmokeWorkflow, /\$currentZip = @\(Get-ChildItem "generated-artifacts\/tt-turnier-windows" -Filter "Tischtennis-Turnier-\*-x64-\*\.zip"/);
+  const failedReplacement = accountSmokeWorkflow.indexOf('$failedReplacementZipPath,');
+  const accountReplacementLoop = accountSmokeWorkflow.indexOf('foreach ($replacementZip in $replacementZips)');
+  const finalReplacement = accountSmokeWorkflow.indexOf('Signing out the second standard user before verifying its tournament after another ZIP replacement.');
+  assert.ok(accountSmokeWorkflow.lastIndexOf('Stop-UpdatedZipAppProcesses', failedReplacement) > 0);
+  assert.ok(accountSmokeWorkflow.indexOf('Stop-UpdatedZipAppProcesses', accountReplacementLoop) < accountSmokeWorkflow.indexOf('Remove-Item -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY', accountReplacementLoop));
+  assert.ok(accountSmokeWorkflow.indexOf('Stop-UpdatedZipAppProcesses', finalReplacement) > finalReplacement);
+});
+
 test('the Windows workflow saves and verifies both accounts after replacing the shared ZIP files', () => {
   assert.match(accountSmokeWorkflow, /--zip-update .*--standard-user/);
   assert.match(accountSmokeWorkflow, /--zip-isolated .*--standard-user/);
@@ -678,6 +690,13 @@ test('the installed-app privacy workflow verifies both account shortcut location
   assert.match(source, /activeShortcutPath = accountStartMenuShortcutPath/);
   assert.match(source, /verifyShortcutPrivacySession\(/);
   assert.match(source, /Start-Process -FilePath \$shortcutPath \| Out-Null/);
+  assert.match(source, /Test-Path -LiteralPath \$sources\[\$index\] -PathType Leaf/);
+  assert.match(source, /Join-Path \$\{shortcutPathForPowerShell\(process\.cwd\(\)\)\}/);
+  assert.match(source, /\$link\.TargetPath = \$expectedTarget/);
+  assert.match(source, /\$link\.WorkingDirectory = Split-Path -Parent \$expectedTarget/);
+  assert.match(source, /Copy-Item -LiteralPath \$temporaryShortcut -Destination \$destination -Force/);
+  assert.match(source, /TT_TURNIER_APP_PID=" \+ \$process\.ProcessId/);
+  assert.match(source, /Wait-Process -Id \$process\.ProcessId/);
   assert.match(source, /activeShortcutPath = accountDesktopShortcutPath/);
   assert.match(source, /activeShortcutPath = accountStartMenuShortcutPath/);
 });
@@ -1508,9 +1527,14 @@ test('a rejected installer update inspects Windows shortcuts and uninstall regis
   assert.match(inspection, /No Desktop shortcut targets the existing installed executable/);
   assert.match(inspection, /No Start Menu shortcut targets the existing installed executable/);
   assert.match(inspection, /InstallLocation/);
+  assert.match(inspection, /if \(\$registeredInstall -and/);
+  assert.match(inspection, /TrimEnd\(\[char\[\]\]/);
   assert.match(inspection, /UninstallString/);
+  assert.match(inspection, /DisplayName -match "\^Tischtennis-Turnier/);
+  assert.match(inspection, /Similar entries:/);
   assert.match(inspection, /expectedUninstaller/);
   assert.match(inspection, /Get-ChildItem -LiteralPath \$root -Filter "\*\.lnk"/);
+  assert.match(source, /Tischtennis-Turnier\(\?:\\s\|\$\).*test\(entryPoints\.Registration\?\.DisplayName/);
   assert.match(inspection, /timeout: 30_000/);
 });
 

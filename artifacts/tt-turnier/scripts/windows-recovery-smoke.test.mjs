@@ -32,13 +32,25 @@ const activeTournamentHelper = source.slice(
   source.indexOf('function activeTournamentExpression('),
   source.indexOf('function delay('),
 );
+const sameJsonValueHelper = source.slice(
+  source.indexOf('function sameJsonValue('),
+  source.indexOf('function tournamentWorkspaceSnapshotExpression('),
+);
 const preUpdateFixtureHelper = source.slice(
   source.indexOf('async function preparePreUpdateBackupFixture('),
   source.indexOf('async function readDisplayedGroupStandings('),
 );
+const createPreUpdateBackupHelper = source.slice(
+  source.indexOf('async function createPreUpdateBackup('),
+  source.indexOf('async function importPreUpdateBackup('),
+);
 const backupImportHelper = source.slice(
   source.indexOf('async function readDisplayedGroupStandings('),
   source.indexOf('async function verifyRecoveryCopy('),
+);
+const verifyRecoveryCopyHelper = source.slice(
+  source.indexOf('async function verifyRecoveryCopy('),
+  source.indexOf('async function restoreRecoveryCopyAfterUpdate('),
 );
 const importedBackupRestartHelper = source.slice(
   source.indexOf('async function verifyImportedPreUpdateBackupAfterRestart('),
@@ -47,6 +59,10 @@ const importedBackupRestartHelper = source.slice(
 const windowsSessionRestartHelper = source.slice(
   source.indexOf('async function captureWindowsSessionTournamentSnapshot('),
   source.indexOf('async function verifyFirstUsersTournamentIsNotVisible('),
+);
+const stableTournamentHelper = source.slice(
+  source.indexOf('async function waitForStableActiveTournament('),
+  source.indexOf('async function verifyTournamentAfterRestart('),
 );
 
 function harness({
@@ -168,6 +184,7 @@ function harness({
             if (mutatePreview) active = { ...active, matches: [] };
           } } : null;
         }
+        if (selector.includes('backup-similar-name-warning') || selector.includes('backup-import-error')) return null;
         if (selector.includes('button-confirm-backup-import')) {
           return { click() {
             actions.push('restore');
@@ -530,6 +547,7 @@ test('real distinct recovery import creates three distinct versions and leaves b
         return recovery[index] ? { click() { preview = structuredClone(recovery[index]); } } : null;
       }
       if (selector.includes('button-import-backup')) return route === 'settings' ? {} : null;
+      if (selector.includes('backup-similar-name-warning') || selector.includes('backup-import-error')) return null;
       if (selector.includes('button-confirm-backup-import')) {
         return (pendingImport || preview) ? {
           click() {
@@ -583,6 +601,10 @@ test('real distinct recovery import creates three distinct versions and leaves b
     savedMatchSnapshot: undefined,
     savedMatchesSnapshot: undefined,
     console: { log() {} },
+    setTimeout(callback) {
+      callback();
+      return 1;
+    },
     window: {},
     localStorage: makeLocalStorage(),
     document: makeDocument(),
@@ -651,6 +673,10 @@ test('real distinct recovery import creates three distinct versions and leaves b
     savedMatchSnapshot: undefined,
     savedMatchesSnapshot: undefined,
     console: { log() {} },
+    setTimeout(callback) {
+      callback();
+      return 1;
+    },
     window: {},
     localStorage: makeLocalStorage(),
     document: makeDocument(),
@@ -659,7 +685,7 @@ test('real distinct recovery import creates three distinct versions and leaves b
   followUpContext.waitForPageValue = async (_url, expression, expected, description) => {
     assert.equal(vm.runInContext(expression, followUpContext), expected, description);
   };
-  vm.runInContext(`${activeTournamentHelper}\n${helpers}`, followUpContext);
+  vm.runInContext(`${activeTournamentHelper}\n${stableTournamentHelper}\n${helpers}`, followUpContext);
   await followUpContext.verifyTournamentAfterRestart('test-page', { verifyRecovery: false });
 });
 
@@ -785,6 +811,13 @@ test('both update paths create a second recovery version before stopping the old
   assert.match(source, /const recoveryUpdateSmoke = zipUpdateSmoke \|\| \(!zipSmoke && !windowsSessionSmoke\);/);
   assert.match(source, /await createRecoveryCopyThroughImport\(appPage\.webSocketDebuggerUrl, \{ sameName: zipUpdateSmoke \}\);\s*if \(zipUpdateSmoke\) await createOlderRecoveryVersion\(appPage\.webSocketDebuggerUrl\);\s*await terminateAppAbruptly\(appProcess\);/);
   assert.match(source, /console\.log\('The installed app saved the tournament, schedule, and completed match result\.'\);\s*await createRecoveryCopyThroughImport\(appPage\.webSocketDebuggerUrl, \{ sameName: true \}\);\s*await createOlderRecoveryVersion\(appPage\.webSocketDebuggerUrl\);\s*await terminateAppAbruptly\(appProcess\);/);
+});
+
+test('same-name recovery imports wait for the replacement player list before checking the schedule', () => {
+  assert.match(createRecoveryHelper, /const importedPlayerSnapshot = JSON\.stringify\(\s*importedTournament\.players\.map\(\(\{ id, name \}\) => \(\{ id, name \}\)\)/);
+  assert.match(createRecoveryHelper, /const importCompletionExpression = distinctTournamentData/);
+  assert.match(createRecoveryHelper, /imported\?\.players\?\.map\(\(\{ id, name \}\) => \(\{ id, name \}\)\)/);
+  assert.match(createRecoveryHelper, /await waitForPageValue\(\s*webSocketUrl,\s*importCompletionExpression,\s*true/);
 });
 
 test('both Windows update paths run the restore check after checking active data', () => {
@@ -1251,13 +1284,23 @@ test('the Windows ZIP smoke opens and extracts a legacy recovery archive through
   const helperEnd = source.indexOf('\nasync function waitForConcurrentPrivacyPeer(', helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = source.slice(helperStart, helperEnd);
+  const explorerEntryPattern = source.match(
+    /const explorerRecoveryEntryPattern\s*=\s*String\.raw`([^`]+)`;/,
+  )?.[1];
+  assert.ok(explorerEntryPattern, 'the Explorer entry pattern should be defined once for the smoke check');
+  const explorerEntryName = new RegExp(explorerEntryPattern);
+  assert.equal(explorerEntryName.test('wiederherstellung-01-2026-12-25'), true);
+  assert.equal(explorerEntryName.test('wiederherstellung-01-2026-12-25.json'), true);
+  assert.equal(explorerEntryName.test('wiederherstellung-02-2026-12-25'), false);
 
   assert.match(helper, /localStorage\.setItem\('tt-turnier-recovery-v1', raw\)/);
   assert.match(helper, /Page\.reload/);
   assert.match(helper, /button-download-recovery-history/);
   assert.match(helper, /Shell\.Application/);
+  assert.match(helper, /-notmatch '\$\{explorerRecoveryEntryPattern\}'/);
   assert.match(helper, /Start-Process -FilePath .*explorer\.exe/);
   assert.match(helper, /Expand-Archive/);
+  assert.ok(helper.includes(String.raw`!/^wiederherstellung-01-\d{4}-\d{2}-\d{2}\.json$/i.test(jsonFiles[0])`));
   assert.match(helper, /JSON\.parse\(await readFile/);
   assert.match(helper, /backup\?\.format !== 'tt-turnier-backup'/);
   assert.match(source, /if \(!zipUpdateSmoke\) \{\s*await verifyRecoveryHistoryArchiveInExplorer\(appPage\.webSocketDebuggerUrl\);\s*\}/);
@@ -1281,9 +1324,10 @@ test('the older-build export fixture contains linked knockout rounds, a result, 
   assert.deepEqual(groupMatches.map((match) => [match.round, match.winnerSide]), [
     [1, 1], [2, 1], [3, 1], [4, 1],
   ]);
+  assert.deepEqual(groupMatches.map((match) => match.sets.length), [2, 2, 2, 2]);
   assert.equal(tournament.groupRounds, 4);
   const standingsByPlayer = new Map(tournament.players.map((player) => [player.id, {
-    name: player.name, wins: 0, setDifference: 0, pointDifference: 0,
+    name: player.name, wins: 0, setDifference: 0, pointDifference: 0, pointsFor: 0,
   }]));
   for (const match of groupMatches) {
     let side1Sets = 0;
@@ -1301,26 +1345,28 @@ test('the older-build export fixture contains linked knockout rounds, a result, 
       standing.wins += Number(match.winnerSide === 1);
       standing.setDifference += side1Sets - side2Sets;
       standing.pointDifference += side1Points - side2Points;
+      standing.pointsFor += side1Points;
     }
     for (const playerId of match.side2) {
       const standing = standingsByPlayer.get(playerId);
       standing.wins += Number(match.winnerSide === 2);
       standing.setDifference += side2Sets - side1Sets;
       standing.pointDifference += side2Points - side1Points;
+      standing.pointsFor += side2Points;
     }
   }
   const expectedStatExamples = [
-    ['Player Three', 1, 1, 17],
-    ['Standings Tie-break Herren', 1, 0, 1],
-    ['Player One', 1, 0, -4],
-    ['Fixture export tournament KO Herren', 1, -1, -14],
+    ['Player Three', 1, 0, 14, 38],
+    ['Standings Tie-break Herren', 1, 0, 2, 32],
+    ['Player One', 1, 0, -8, 30],
+    ['Fixture export tournament KO Herren', 1, 0, -8, 24],
   ];
-  for (const [name, wins, setDifference, pointDifference] of expectedStatExamples) {
+  for (const [name, wins, setDifference, pointDifference, pointsFor] of expectedStatExamples) {
     const player = tournament.players.find((candidate) => candidate.name === name);
     const standing = standingsByPlayer.get(player.id);
     assert.deepEqual(
-      [standing.wins, standing.setDifference, standing.pointDifference],
-      [wins, setDifference, pointDifference],
+      [standing.wins, standing.setDifference, standing.pointDifference, standing.pointsFor],
+      [wins, setDifference, pointDifference, pointsFor],
       `${name} should exercise the intended tied-standing tiebreak`,
     );
   }
@@ -1330,6 +1376,7 @@ test('the older-build export fixture contains linked knockout rounds, a result, 
         b.wins - a.wins
         || b.setDifference - a.setDifference
         || b.pointDifference - a.pointDifference
+        || b.pointsFor - a.pointsFor
         || a.name.localeCompare(b.name, 'de'),
       )
       .map(({ name }) => name),
@@ -1348,10 +1395,27 @@ test('the older-build export fixture contains linked knockout rounds, a result, 
   )));
 });
 
+test('pre-update fixture refreshes restart expectations before exporting', () => {
+  const fixtureIndex = createPreUpdateBackupHelper.indexOf('const preparedTournament = await evaluatePage');
+  const expectationIndex = createPreUpdateBackupHelper.indexOf(
+    'updateSavedTournamentExpectation(preparedTournament)',
+    fixtureIndex,
+  );
+  const backupIndex = createPreUpdateBackupHelper.indexOf('const backupPath', fixtureIndex);
+  assert.ok(fixtureIndex >= 0 && expectationIndex > fixtureIndex && backupIndex > expectationIndex);
+});
+
 test('the older-backup check fails if the replaced tournament is absent from recovery history', async () => {
   await assert.rejects(
     backupImportHarness({ missingRecovery: true }).import(),
     /did not keep the replaced tournament in recovery history/,
+  );
+});
+
+test('the recovery-copy smoke waits for the imported recovery snapshot to persist', () => {
+  assert.match(
+    createRecoveryHelper,
+    /await waitForPageValue\([\s\S]*?Replacing a tournament did not save its recovery copy/,
   );
 });
 
@@ -1360,6 +1424,17 @@ test('the backup compatibility check fails when the updated app rejects the back
     backupImportHarness({ rejectBackup: true }).import(),
     /rejected the pre-update backup/,
   );
+});
+
+test('a rejected pre-update backup reports the visible import state', () => {
+  const importHelper = source.slice(
+    source.indexOf('async function importPreUpdateBackup('),
+    source.indexOf('async function verifyImportedPreUpdateBackupAfterRestart('),
+  );
+  assert.match(importHelper, /backup-import-error/);
+  assert.match(importHelper, /backup-preview-import-error/);
+  assert.match(importHelper, /input-import-backup-file/);
+  assert.match(importHelper, /Import state:/);
 });
 
 test('the backup compatibility check fails when an imported player is missing', async () => {
@@ -1411,6 +1486,146 @@ test('the backup compatibility check fails when imported scores do not produce t
     backupImportHarness({ wrongStandings: true }).import(),
     /did not recalculate the expected group standings from the imported completed matches/,
   );
+});
+
+test('group standings smoke waits for rendered navigation before clicking after reload', () => {
+  const clickIndex = backupImportHelper.indexOf('?.click()');
+  assert.ok(clickIndex > 0, 'the standings navigation click must remain in the smoke helper');
+  assert.match(
+    backupImportHelper.slice(0, clickIndex),
+    /await waitForPageValue\([\s\S]*link-groups/,
+  );
+});
+
+test('the first restart snapshot waits for storage normalization to settle', () => {
+  const restartHelper = source.slice(
+    source.indexOf('async function verifyTournamentAfterRestart('),
+    source.indexOf('async function verifyUnicodeTournamentNamesAfterRestart('),
+  );
+  assert.match(restartHelper, /await waitForStableActiveTournament\(webSocketUrl\)/);
+  assert.match(source, /stableReads >= 5/);
+});
+
+test('restart data comparison ignores object-key order but preserves array order', () => {
+  const sameJsonValue = vm.runInNewContext(`${sameJsonValueHelper}\nsameJsonValue`);
+  assert.equal(sameJsonValue(
+    [{ id: 'match-1', sets: [{ p1: 11, p2: 8 }] }],
+    [{ sets: [{ p2: 8, p1: 11 }], id: 'match-1' }],
+  ), true);
+  assert.equal(sameJsonValue(['first', 'second'], ['second', 'first']), false);
+});
+
+test('the existing ZIP replacement smoke expects the preserved tournament name', () => {
+  const restartBranch = source.slice(
+    source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {'),
+    source.indexOf("if (zipReturnSmoke) await verifySecondUsersTournamentIsNotVisible", source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {')),
+  );
+  assert.match(restartBranch, /else if \(zipExistingSmoke\) \{\s*savedTournamentName = firstAccountTournamentName;/);
+  assert.match(restartBranch, /recoveryTournamentName = firstAccountTournamentName;/);
+});
+
+test('fresh ZIP update checks select the newest matching saved recovery version', () => {
+  const recoveryTargetHelper = source.slice(
+    source.indexOf('async function setRecoveryTargetByName('),
+    source.indexOf('async function waitForStableActiveTournament('),
+  );
+  const restartBranch = source.slice(
+    source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {'),
+    source.indexOf("if (zipReturnSmoke) await verifySecondUsersTournamentIsNotVisible", source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {')),
+  );
+  assert.match(recoveryTargetHelper, /return matches\.length \? JSON\.stringify\(matches\[0\]\) : null/);
+  assert.ok(
+    restartBranch.indexOf('await setRecoveryTargetByName') < restartBranch.indexOf('await verifyTournamentAfterRestart'),
+    'the fresh process must select a real stored recovery copy before checking its preview',
+  );
+  const failedReplacementStart = source.indexOf('async function verifyFailedZipReplacementRecovery()');
+  const failedReplacementEnd = source.indexOf('\nasync function ', failedReplacementStart + 1);
+  const failedReplacementRecovery = source.slice(failedReplacementStart, failedReplacementEnd);
+  assert.match(failedReplacementRecovery, /recoveryTournamentName \?\?= savedTournamentName;/);
+  assert.ok(
+    failedReplacementRecovery.indexOf('await setRecoveryTargetByName') <
+      failedReplacementRecovery.indexOf('await verifyTournamentAfterRestart'),
+    'failed ZIP replacement recovery must initialize the saved recovery target before checking its copy',
+  );
+});
+
+test('ZIP account return selects its own saved workspace before checking recovery', () => {
+  const returnBranchStart = source.indexOf('} else if (zipExistingSmoke || zipReturnSmoke || zipSecondReturnSmoke) {');
+  const returnBranchEnd = source.indexOf('} else if (zipUnicodeStorageSmoke) {', returnBranchStart);
+  const returnBranch = source.slice(returnBranchStart, returnBranchEnd);
+  assert.ok(
+    returnBranch.indexOf('await selectTournamentWorkspaceByName') <
+      returnBranch.indexOf('await setRecoveryTargetByName'),
+  );
+  assert.match(returnBranch, /selectTournamentWorkspaceByName\(appPage\.webSocketDebuggerUrl, savedTournamentName\)/);
+  assert.match(
+    returnBranch,
+    /verifyAccountBackupExport\(\s*appPage\.webSocketDebuggerUrl,\s*`\$\{firstAccountTournamentName\} replacement`/,
+  );
+});
+
+test('Windows pair smoke checks only members of pairs already registered', () => {
+  const tournamentSetup = source.slice(
+    source.indexOf('async function createSmokeTournament('),
+    source.indexOf('async function verifyTournamentAfterRestart(', source.indexOf('async function createSmokeTournament(')),
+  );
+  assert.match(tournamentSetup, /savedPairs\.slice\(0, pairIndex \+ 1\)\.flat\(\)/);
+});
+
+test('Unicode ZIP workspace fixtures clear stale pair-list text before filling pair members', () => {
+  const secondaryWorkspaceStart = source.indexOf('async function createUnicodeZipSecondaryWorkspace(');
+  const secondaryWorkspaceEnd = source.indexOf('\nasync function ', secondaryWorkspaceStart + 1);
+  const secondaryWorkspace = source.slice(secondaryWorkspaceStart, secondaryWorkspaceEnd);
+  assert.match(secondaryWorkspace, /link-participants[\s\S]*button-add-empty-pair/);
+  assert.match(secondaryWorkspace, /input-pair-list[\s\S]*setter\.call\(textarea, ''\)[\s\S]*input-pair-man/);
+});
+
+test('Unicode ZIP profile restart checks the tournament and player names it actually saved', () => {
+  const resumeBranchStart = source.indexOf('} else if (unicodeZipUpdateResumeSmoke) {');
+  const resumeBranchEnd = source.indexOf('\n    } else if ', resumeBranchStart + 1);
+  const resumeBranch = source.slice(resumeBranchStart, resumeBranchEnd);
+  assert.match(resumeBranch, /savedTournamentName = unicodeProfileTournamentName/);
+  assert.match(resumeBranch, /unicodeProfilePlayerNames\.slice\(0, 2\)/);
+  assert.match(resumeBranch, /unicodeProfilePlayerNames\.slice\(2\)/);
+});
+
+test('Unicode ZIP restart checks the current imported tournament name and players', () => {
+  const unicodeRestartStart = source.indexOf('async function verifyUnicodeTournamentNamesAfterRestart(');
+  const unicodeRestartEnd = source.indexOf('\nasync function ', unicodeRestartStart + 1);
+  const unicodeRestart = source.slice(unicodeRestartStart, unicodeRestartEnd);
+  assert.match(unicodeRestart, /names\.tournament !== savedTournamentName/);
+  assert.match(unicodeRestart, /JSON\.stringify\(names\.players\) !== JSON\.stringify\(savedPlayerNames\)/);
+});
+
+test('Unicode ZIP recovery snapshots include the completed pre-update backup fixture', () => {
+  const backupCall = source.indexOf(
+    'preUpdateBackup = await createPreUpdateBackup(appPage.webSocketDebuggerUrl);',
+  );
+  const snapshotRefresh = source.indexOf(
+    'zipUpdateWorkspaceSnapshot = backupFixtureSnapshot;',
+    backupCall,
+  );
+  assert.ok(backupCall > 0 && snapshotRefresh > backupCall);
+  assert.match(source.slice(backupCall, snapshotRefresh), /activeWorkspace\.pairCount !== savedPairs\.length/);
+});
+
+test('Windows smoke closes app processes from the ZIP executable before releasing it', () => {
+  const stopAppStart = source.indexOf('async function stopApp(');
+  const processLookupStart = source.indexOf('function getRunningAppProcessIds()', stopAppStart);
+  const processLookupEnd = source.indexOf('\nasync function terminateAppAbruptly(', processLookupStart);
+  const processHelpers = source.slice(stopAppStart, processLookupEnd);
+  assert.match(processHelpers, /getRunningAppProcessIds\(\)/);
+  assert.match(processHelpers, /taskkill/);
+  assert.match(processHelpers, /ExecutablePath\.Equals\(\$expectedPath, \[StringComparison\]::OrdinalIgnoreCase\)/);
+  assert.match(processHelpers, /did not release its executable after being closed/);
+});
+
+test('same-name recovery restore waits for a changed tournament marker', () => {
+  assert.match(verifyRecoveryCopyHelper, /restored\?\.venue !== \$\{JSON\.stringify\(replacedTournament\.venue\)\}/);
+  assert.match(verifyRecoveryCopyHelper, /Boolean\(button\) && !button\.disabled/);
+  assert.match(verifyRecoveryCopyHelper, /backup-similar-name-warning/);
+  assert.match(verifyRecoveryCopyHelper, /backup-import-error/);
+  assert.match(verifyRecoveryCopyHelper, /await waitForPageValue\(\s*webSocketUrl,\s*restoreCompletionExpression/);
 });
 
 test('the installed-app smoke exports before updating and imports after the updated reinstall', () => {

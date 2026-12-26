@@ -5,6 +5,7 @@ const { checkForNewerWindowsRelease } = require('./update-check.cjs');
 const { createWindowOpenHandler, openExternalSafely } = require('./external-links.cjs');
 const { previewWindowsZipUpdate, stageAndLaunchWindowsZipUpdate } = require('./windows-zip-update.cjs');
 const { createDurableStorage, registerDurableStorageHandlers } = require('./durable-storage.cjs');
+const { fetchPublicHtml } = require('./public-html-fetch.cjs');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -91,6 +92,16 @@ ipcMain.handle('tt-turnier:check-for-update', async (_event, releaseNotesUrl) =>
 });
 
 ipcMain.handle('tt-turnier:get-app-version', () => app.getVersion());
+
+ipcMain.handle('tt-turnier:fetch-public-html', async (event, url) => {
+  if (!event.senderFrame?.url?.startsWith('ttturnier://app/')) {
+    throw new Error('Der HTML-Abruf ist nur in der Turnier-App verfügbar.');
+  }
+  if (typeof url !== 'string' || url.length > 2_048) {
+    throw new Error('Die HTTPS-Adresse ist ungültig oder zu lang.');
+  }
+  return fetchPublicHtml(url);
+});
 
 ipcMain.handle('tt-turnier:open-external', (_event, url) =>
   openExternalSafely(url, (target) => shell.openExternal(target)));

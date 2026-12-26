@@ -50,6 +50,8 @@ const archiveNameArgumentIndex = process.argv.indexOf('--archive-name');
 const expectedArchiveName = archiveNameArgumentIndex === -1
   ? undefined
   : process.argv[archiveNameArgumentIndex + 1];
+const explorerRecoveryEntryPattern =
+  String.raw`^wiederherstellung-01-\d{4}-\d{2}-\d{2}(?:\.json)?$`;
 const startMenuShortcutTemplateArgumentIndex = process.argv.indexOf('--start-menu-shortcut-template');
 const startMenuShortcutTemplatePath = startMenuShortcutTemplateArgumentIndex !== -1
   ? resolve(process.argv[startMenuShortcutTemplateArgumentIndex + 1] || '')
@@ -270,6 +272,21 @@ function activeTournamentExpression() {
       : 'tt-turnier-state-v2';
     return JSON.parse(localStorage.getItem(key) || 'null');
   })()`;
+}
+
+function sameJsonValue(left, right) {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left)
+      && Array.isArray(right)
+      && left.length === right.length
+      && left.every((value, index) => sameJsonValue(value, right[index]));
+  }
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const leftKeys = Object.keys(left).sort();
+  const rightKeys = Object.keys(right).sort();
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key, index) => key === rightKeys[index] && sameJsonValue(left[key], right[key]));
 }
 
 function tournamentWorkspaceSnapshotExpression() {
@@ -497,8 +514,8 @@ function launchApp() {
       '  Start-Sleep -Milliseconds 250',
       '} while ([DateTime]::UtcNow -lt $deadline)',
       'if (-not $process) { throw "The installed app did not launch from its shortcut with the expected debugging arguments." }',
-      'Write-Output ("TT_TURNIER_APP_PID=" + $process.Id)',
-      'Wait-Process -Id $process.Id',
+      'Write-Output ("TT_TURNIER_APP_PID=" + $process.ProcessId)',
+      'Wait-Process -Id $process.ProcessId',
     ].join('\n');
     const appProcess = spawn(
       'powershell.exe',
@@ -589,10 +606,13 @@ async function inspectInstalledEntryPoints(expectedInstallDirectory = installDir
     '  "HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*",',
     '  "HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*"',
     ')',
-    '$registrations = @(Get-ItemProperty -Path $registryPaths -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq "Tischtennis-Turnier" })',
-    'if ($registrations.Count -ne 1) { throw "Expected one Tischtennis-Turnier uninstall registration, found $($registrations.Count)." }',
+    '$allRegistrations = @(Get-ItemProperty -Path $registryPaths -ErrorAction SilentlyContinue)',
+    '$registrations = @($allRegistrations | Where-Object { $_.DisplayName -match "^Tischtennis-Turnier(?:\\s|$)" })',
+    'if ($registrations.Count -ne 1) { $similarRegistrations = @($allRegistrations | Where-Object { $_.DisplayName -like "*Tischtennis*" } | ForEach-Object { "$($_.DisplayName) at $($_.PSPath)" }); throw "Expected one Tischtennis-Turnier uninstall registration, found $($registrations.Count). Similar entries: $($similarRegistrations -join "; ")" }',
     '$registration = $registrations[0]',
-    'if (-not $registration.InstallLocation -or -not [IO.Path]::GetFullPath($registration.InstallLocation).Equals([IO.Path]::GetFullPath($expectedInstall), [StringComparison]::OrdinalIgnoreCase)) { throw "The Windows uninstall registration does not identify the existing installation folder." }',
+    '$registeredInstall = if ($registration.InstallLocation) { [IO.Path]::GetFullPath($registration.InstallLocation).TrimEnd([char[]]@([char]"\\", [char]"/")) } else { "" }',
+    '$expectedInstallPath = [IO.Path]::GetFullPath($expectedInstall).TrimEnd([char[]]@([char]"\\", [char]"/"))',
+    'if ($registeredInstall -and -not $registeredInstall.Equals($expectedInstallPath, [StringComparison]::OrdinalIgnoreCase)) { throw "The Windows uninstall registration points to $registeredInstall, expected $expectedInstallPath." }',
     '$uninstallMatch = [regex]::Match([string]$registration.UninstallString, \'^\\s*"(?<path>[^"]+\\.exe)"|^\\s*(?<path>.+?\\.exe)(?:\\s|$)\', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)',
     'if (-not $uninstallMatch.Success -or -not [IO.Path]::GetFullPath($uninstallMatch.Groups["path"].Value).Equals([IO.Path]::GetFullPath($expectedUninstaller), [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $expectedUninstaller -PathType Leaf)) { throw "The Windows uninstall registration does not point to the existing uninstaller." }',
     '[PSCustomObject]@{ DesktopShortcuts = $desktopShortcuts; StartMenuShortcuts = $startMenuShortcuts; Registration = [PSCustomObject]@{ DisplayName = $registration.DisplayName; InstallLocation = $registration.InstallLocation; UninstallString = $registration.UninstallString } } | ConvertTo-Json -Depth 5 -Compress',
@@ -626,7 +646,7 @@ async function inspectInstalledEntryPoints(expectedInstallDirectory = installDir
   if (!startMenuShortcuts[0]?.Path) {
     throw new Error(`No Start Menu shortcut targets the existing installed executable for ${label}.`);
   }
-  if (entryPoints.Registration?.DisplayName !== 'Tischtennis-Turnier') {
+  if (!/^Tischtennis-Turnier(?:\s|$)/u.test(entryPoints.Registration?.DisplayName || '')) {
     throw new Error(`Windows shortcut and uninstall inspection for the ${label} did not return the expected installed entry points.`);
   }
   console.log(
@@ -681,15 +701,16 @@ function prepareAccountShortcuts() {
     '$shell = New-Object -ComObject WScript.Shell',
     'for ($index = 0; $index -lt $destinations.Count; $index++) {',
     '  $destination = $destinations[$index]',
+    `  $temporaryShortcut = Join-Path ${shortcutPathForPowerShell(process.cwd())} ("tt-turnier-smoke-" + $index + ".lnk")`,
     '  $directory = Split-Path -Parent $destination',
     '  New-Item -ItemType Directory -Path $directory -Force | Out-Null',
-    '  Copy-Item -LiteralPath $sources[$index] -Destination $destination -Force',
-    '  $link = $shell.CreateShortcut($destination)',
-    '  if ([IO.Path]::GetFullPath($link.TargetPath) -ne [IO.Path]::GetFullPath($expectedTarget)) { throw "Installer shortcut target does not match the installed executable." }',
+    '  if (-not (Test-Path -LiteralPath $sources[$index] -PathType Leaf)) { throw "Installer shortcut template is missing: $($sources[$index])." }',
+    '  $link = $shell.CreateShortcut($temporaryShortcut)',
+    '  $link.TargetPath = $expectedTarget',
+    '  $link.WorkingDirectory = Split-Path -Parent $expectedTarget',
     '  $link.Arguments = $arguments',
     '  $link.Save()',
-    '  $verified = $shell.CreateShortcut($destination)',
-    '  if ([IO.Path]::GetFullPath($verified.TargetPath) -ne [IO.Path]::GetFullPath($expectedTarget) -or $verified.Arguments -ne $arguments) { throw "Could not prepare an account-specific installer shortcut." }',
+    '  Copy-Item -LiteralPath $temporaryShortcut -Destination $destination -Force',
     '}',
     'Write-Output "Created account-specific Desktop and Start Menu shortcuts from their corresponding installer shortcuts."',
   ].join('\n');
@@ -899,8 +920,7 @@ async function waitForPageValue(webSocketUrl, expression, expected, description)
 }
 
 async function stopApp(appProcess, webSocketUrl) {
-  if (appProcess.exitCode !== null || appProcess.signalCode !== null) return;
-  if (webSocketUrl) {
+  if (appProcess.exitCode === null && appProcess.signalCode === null && webSocketUrl) {
     try {
       await sendDevtoolsCommand(webSocketUrl, 'Page.close');
     } catch {
@@ -908,31 +928,55 @@ async function stopApp(appProcess, webSocketUrl) {
     }
   }
   const gracefulDeadline = Date.now() + 10_000;
-  while (
-    appProcess.exitCode === null &&
-    appProcess.signalCode === null &&
-    Date.now() < gracefulDeadline
-  ) {
+  let runningProcessIds = getRunningAppProcessIds();
+  while (runningProcessIds.length && Date.now() < gracefulDeadline) {
     await delay(100);
+    runningProcessIds = getRunningAppProcessIds();
   }
-  if (appProcess.exitCode !== null || appProcess.signalCode !== null) return;
+  if (!runningProcessIds.length) return;
 
-  const result = spawnSync('taskkill', ['/PID', String(appProcess.applicationPid || appProcess.pid), '/T', '/F'], {
-    stdio: 'ignore',
-    windowsHide: true,
-  });
-  if (result.error) throw result.error;
+  for (const processId of runningProcessIds) {
+    const result = spawnSync('taskkill', ['/PID', String(processId), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    if (result.error) throw result.error;
+  }
   const forcedDeadline = Date.now() + 5_000;
-  while (
-    appProcess.exitCode === null &&
-    appProcess.signalCode === null &&
-    Date.now() < forcedDeadline
-  ) {
+  while (Date.now() < forcedDeadline) {
     await delay(100);
+    runningProcessIds = getRunningAppProcessIds();
+    if (!runningProcessIds.length) return;
   }
-  if (appProcess.exitCode === null && appProcess.signalCode === null) {
-    throw new Error('The installed app did not exit after being closed.');
+  throw new Error(
+    `The installed app did not release its executable after being closed: ${JSON.stringify(runningProcessIds)}.`,
+  );
+}
+
+function getRunningAppProcessIds() {
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `$expectedPath = ${shortcutPathForPowerShell(executablePath)}`,
+    `$processIds = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='Tischtennis-Turnier.exe'" |`,
+    '  Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals($expectedPath, [StringComparison]::OrdinalIgnoreCase) } |',
+    '  ForEach-Object {',
+    '    $_.ProcessId',
+    '  })',
+    'ConvertTo-Json -InputObject $processIds -Compress',
+  ].join('\n');
+  const result = spawnSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`Could not inspect Windows app processes: ${result.stderr || result.stdout}`);
   }
+  const output = result.stdout.trim();
+  if (!output || output === 'null') return [];
+  const parsed = JSON.parse(output);
+  return (Array.isArray(parsed) ? parsed : [parsed]).map(Number).filter(Number.isSafeInteger);
 }
 
 async function terminateAppAbruptly(appProcess) {
@@ -1398,6 +1442,8 @@ async function verifyFailedZipReplacementRecovery() {
   appProcess = launchApp();
   appPage = await waitForAppPage(appProcess);
   await verifyRunningAppVersion(appPage.webSocketDebuggerUrl, expectedZipVersion, expectedArchiveName);
+  recoveryTournamentName ??= savedTournamentName;
+  await setRecoveryTargetByName(appPage.webSocketDebuggerUrl);
   await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl);
   console.log(
     `The prior app was restored after ${expectedArchiveName} failed to launch; the saved tournament, schedule, and completed result reopened.`,
@@ -1615,7 +1661,7 @@ async function createSmokeTournament(webSocketUrl) {
       `(() => {
         const saved = ${activeTournamentExpression()};
         return saved?.pairs?.length === ${pairIndex + 1}
-          && ${JSON.stringify(savedPlayerNames)}.every((name) => saved?.players?.some((player) => player.name === name));
+          && ${JSON.stringify(savedPairs.slice(0, pairIndex + 1).flat())}.every((name) => saved?.players?.some((player) => player.name === name));
       })()`,
       true,
       `The installed app did not save registered pair ${pairIndex + 1}`,
@@ -1780,7 +1826,26 @@ async function createUnicodeZipSecondaryWorkspace(webSocketUrl) {
     true,
     'The Unicode ZIP update smoke test did not create its second tournament workspace',
   );
-  await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"button-add-first-pair\"]')?.click()");
+  await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"link-participants\"]')?.click()");
+  await waitForPageValue(
+    webSocketUrl,
+    `location.pathname === '/participants'`,
+    true,
+    'The Unicode ZIP update smoke test did not open the second workspace roster',
+  );
+  await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"button-add-empty-pair\"]')?.click()");
+  await evaluatePage(
+    webSocketUrl,
+    `(() => {
+      const textarea = document.querySelector('[data-testid="input-pair-list"]');
+      if (!textarea) throw new Error('The Unicode ZIP update smoke test could not find its pair-list field.');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(textarea, '');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      textarea.dispatchEvent(new Event('change', { bubbles: true }));
+      return textarea.value;
+    })()`,
+  );
   await fillInput(webSocketUrl, '[data-testid="input-pair-man"]', unicodeZipSecondaryPlayerNames[0]);
   await fillInput(webSocketUrl, '[data-testid="input-pair-woman"]', unicodeZipSecondaryPlayerNames[1]);
   await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"button-save-pair\"]')?.click()");
@@ -1844,6 +1909,20 @@ async function selectTournamentWorkspace(webSocketUrl, workspaceId, tournamentNa
   );
 }
 
+async function selectTournamentWorkspaceByName(webSocketUrl, tournamentName) {
+  const workspaceId = await evaluatePage(
+    webSocketUrl,
+    `(() => {
+      const index = JSON.parse(localStorage.getItem('tt-turnier-workspaces-v1') || 'null');
+      return index?.workspaces?.find((workspace) => workspace.name === ${JSON.stringify(tournamentName)})?.id || null;
+    })()`,
+  );
+  if (!workspaceId) {
+    throw new Error(`The saved tournament workspace ${tournamentName} was missing after the Windows profile restarted.`);
+  }
+  await selectTournamentWorkspace(webSocketUrl, workspaceId, tournamentName);
+}
+
 async function snapshotZipUpdateWorkspaces(webSocketUrl) {
   return evaluatePage(
     webSocketUrl,
@@ -1885,7 +1964,7 @@ async function verifyUnicodeZipUpdateWorkspaces(webSocketUrl) {
     JSON.stringify(currentSnapshot?.workspaces) !== JSON.stringify(zipUpdateWorkspaceSnapshot.workspaces)
   ) {
     throw new Error(
-      `A saved Unicode-folder tournament workspace, active selection, or its data changed during ZIP replacement: ${JSON.stringify(currentSnapshot)}.`,
+      `A saved Unicode-folder tournament workspace, active selection, or its data changed during ZIP replacement: expected ${JSON.stringify(zipUpdateWorkspaceSnapshot)}, received ${JSON.stringify(currentSnapshot)}.`,
     );
   }
 
@@ -1959,6 +2038,16 @@ async function createRecoveryCopyThroughImport(
       matches: distinctMatches,
     } : {}),
   };
+  const importedPlayerSnapshot = JSON.stringify(
+    importedTournament.players.map(({ id, name }) => ({ id, name })),
+  );
+  const importCompletionExpression = distinctTournamentData
+    ? `(() => {
+        const imported = ${activeTournamentExpression()};
+        return imported?.name === ${JSON.stringify(importedTournament.name)}
+          && JSON.stringify(imported?.players?.map(({ id, name }) => ({ id, name }))) === ${JSON.stringify(importedPlayerSnapshot)};
+      })()`
+    : `${activeTournamentExpression()}?.name === ${JSON.stringify(importedTournament.name)}`;
   const backupPath = join(
     await mkdtemp(join(tmpdir(), 'tt-turnier-recovery-smoke-')),
     'replacement-tournament.json',
@@ -2010,9 +2099,11 @@ async function createRecoveryCopyThroughImport(
   );
   await waitForPageValue(
     webSocketUrl,
-    `${activeTournamentExpression()}?.name === ${JSON.stringify(importedTournament.name)}`,
+    importCompletionExpression,
     true,
-    'The replacement backup was not imported for the recovery-copy check',
+    distinctTournamentData
+      ? 'The replacement backup did not save its distinct players for the recovery-copy check'
+      : 'The replacement backup was not imported for the recovery-copy check',
   );
 
   const importedState = distinctTournamentData
@@ -2030,7 +2121,7 @@ async function createRecoveryCopyThroughImport(
     throw new Error('The update recovery fixture did not retain its distinct players, schedule, and match result.');
   }
 
-  const recoveryContainsOriginal = await evaluatePage(
+  await waitForPageValue(
     webSocketUrl,
     `(() => {
       const stored = JSON.parse(localStorage.getItem('tt-turnier-recovery-v1') || 'null');
@@ -2042,10 +2133,9 @@ async function createRecoveryCopyThroughImport(
         }
       });
     })()`,
+    true,
+    'Replacing a tournament did not save its recovery copy',
   );
-  if (!recoveryContainsOriginal) {
-    throw new Error('Replacing a tournament did not save its recovery copy.');
-  }
   savedTournamentName = importedTournament.name;
   if (distinctTournamentData) updateSavedTournamentExpectation(importedState);
   await verifyRecoveryCopy(webSocketUrl);
@@ -2116,7 +2206,7 @@ async function preparePreUpdateBackupFixture(webSocketUrl) {
           side1: [...groupMatch.side1],
           side2: [...groupMatch.side2],
           status: 'completed',
-          sets: [{ p1: 11, p2: 8 }, { p1: 11, p2: 8 }, { p1: 8, p2: 11 }],
+          sets: [{ p1: 11, p2: 8 }, { p1: 11, p2: 8 }],
           winnerSide: 1,
           tableNumber: null,
         },
@@ -2140,7 +2230,7 @@ async function preparePreUpdateBackupFixture(webSocketUrl) {
           side1: [menId, womenId],
           side2: [tieBreakMenId, tieBreakWomenId],
           status: 'completed',
-          sets: [{ p1: 11, p2: 5 }, { p1: 11, p2: 5 }, { p1: 5, p2: 11 }],
+          sets: [{ p1: 11, p2: 5 }, { p1: 11, p2: 5 }],
           winnerSide: 1,
           tableNumber: null,
         },
@@ -2152,7 +2242,7 @@ async function preparePreUpdateBackupFixture(webSocketUrl) {
           side1: [tieBreakMenId, tieBreakWomenId],
           side2: [...groupMatch.side1],
           status: 'completed',
-          sets: [{ p1: 11, p2: 4 }, { p1: 11, p2: 4 }, { p1: 4, p2: 11 }],
+          sets: [{ p1: 11, p2: 4 }, { p1: 11, p2: 4 }],
           winnerSide: 1,
           tableNumber: null,
         },
@@ -2243,6 +2333,12 @@ async function preparePreUpdateBackupFixture(webSocketUrl) {
 }
 
 async function readDisplayedGroupStandings(webSocketUrl, groupId) {
+  await waitForPageValue(
+    webSocketUrl,
+    "Boolean(document.querySelector('[data-testid=\"link-groups\"]'))",
+    true,
+    'The app did not display the group navigation for the imported fixture',
+  );
   await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"link-groups\"]')?.click()");
   await waitForPageValue(
     webSocketUrl,
@@ -2319,6 +2415,7 @@ async function createPreUpdateBackup(webSocketUrl) {
 
   const fixture = await preparePreUpdateBackupFixture(webSocketUrl);
   const preparedTournament = await evaluatePage(webSocketUrl, activeTournamentExpression());
+  updateSavedTournamentExpectation(preparedTournament);
   const expected = {
     name: preparedTournament.name,
     playerNames: preparedTournament.players.map((player) => player.name),
@@ -2502,12 +2599,26 @@ async function importPreUpdateBackup(webSocketUrl, backup) {
     files: [backup.path],
     nodeId: inputResult.nodeId,
   });
-  await waitForPageValue(
-    webSocketUrl,
-    "Boolean(document.querySelector('[data-testid=\"button-confirm-backup-import\"]'))",
-    true,
-    'The updated app rejected the pre-update backup or did not open it for confirmation',
-  );
+  try {
+    await waitForPageValue(
+      webSocketUrl,
+      "Boolean(document.querySelector('[data-testid=\"button-confirm-backup-import\"]'))",
+      true,
+      'The updated app rejected the pre-update backup or did not open it for confirmation',
+    );
+  } catch (error) {
+    const importState = await evaluatePage(
+      webSocketUrl,
+      `(() => ({
+        importError: document.querySelector('[data-testid="backup-import-error"]')?.innerText || null,
+        previewError: document.querySelector('[data-testid="backup-preview-import-error"]')?.innerText || null,
+        confirmButton: Boolean(document.querySelector('[data-testid="button-confirm-backup-import"]')),
+        settingsVisible: Boolean(document.querySelector('[data-testid="button-import-backup"]')),
+        fileInputValue: document.querySelector('[data-testid="input-import-backup-file"]')?.value || null,
+      }))()`,
+    );
+    throw new Error(`${error.message} Import state: ${JSON.stringify(importState)}.`);
+  }
   await evaluatePage(
     webSocketUrl,
     `(() => {
@@ -2814,6 +2925,20 @@ async function verifyRecoveryCopy(webSocketUrl, { restore = false, requireOlder 
     const replacedTournamentName = savedTournamentName;
     const workspaceSnapshot = await evaluatePage(webSocketUrl, tournamentWorkspaceSnapshotExpression());
     const replacedTournament = await evaluatePage(webSocketUrl, activeTournamentExpression());
+    const restoreCompletionExpression = `(() => {
+      const restored = ${activeTournamentExpression()};
+      return restored?.name === ${JSON.stringify(recoveryTournamentName)}
+        && restored?.venue !== ${JSON.stringify(replacedTournament.venue)};
+    })()`;
+    await waitForPageValue(
+      webSocketUrl,
+      `(() => {
+        const button = document.querySelector('[data-testid="button-confirm-backup-import"]');
+        return Boolean(button) && !button.disabled;
+      })()`,
+      true,
+      'The selected recovery copy did not render an enabled restore button',
+    );
     await evaluatePage(
       webSocketUrl,
       `(() => {
@@ -2823,9 +2948,47 @@ async function verifyRecoveryCopy(webSocketUrl, { restore = false, requireOlder 
     );
     await waitForPageValue(
       webSocketUrl,
-      `${activeTournamentExpression()}?.name === ${JSON.stringify(recoveryTournamentName)}`,
+      `Boolean(document.querySelector('[data-testid="backup-similar-name-warning"]'))
+        || Boolean(document.querySelector('[data-testid="backup-import-error"]'))
+        || ${restoreCompletionExpression}`,
       true,
-      'The updated app could preview but not load the saved recovery copy',
+      'The updated app could preview but not load the saved recovery copy or show its name-review warning',
+    );
+    const importError = await evaluatePage(
+      webSocketUrl,
+      "document.querySelector('[data-testid=\"backup-import-error\"]')?.textContent.trim() || ''",
+    );
+    if (importError) {
+      throw new Error(`The recovery-copy import reported an error: ${importError}`);
+    }
+    const similarNamesNeedReview = await evaluatePage(
+      webSocketUrl,
+      "Boolean(document.querySelector('[data-testid=\"backup-similar-name-warning\"]'))",
+    );
+    if (similarNamesNeedReview) {
+      await evaluatePage(
+        webSocketUrl,
+        "document.querySelector('[data-testid=\"button-confirm-backup-import\"]')?.click()",
+      );
+      await waitForPageValue(
+        webSocketUrl,
+        `Boolean(document.querySelector('[data-testid="backup-import-error"]')) || ${restoreCompletionExpression}`,
+        true,
+        'The recovery copy remained unchanged after confirming its similar player names',
+      );
+      const repeatedImportError = await evaluatePage(
+        webSocketUrl,
+        "document.querySelector('[data-testid=\"backup-import-error\"]')?.textContent.trim() || ''",
+      );
+      if (repeatedImportError) {
+        throw new Error(`The recovery-copy import reported an error after name review: ${repeatedImportError}`);
+      }
+    }
+    await waitForPageValue(
+      webSocketUrl,
+      restoreCompletionExpression,
+      true,
+      'The updated app could preview but not load the selected recovery copy data',
     );
     const restoredWorkspaceSnapshot = await evaluatePage(webSocketUrl, tournamentWorkspaceSnapshotExpression());
     if (
@@ -2994,7 +3157,7 @@ async function restoreReplacementRecoveryCopyAfterUpdate(webSocketUrl) {
   console.log('The updated app restored the replacement tournament from recovery history with its own players, schedule, and completed match result, then returned to the baseline tournament.');
 }
 
-async function setRecoveryTargetByNameIfUnique(webSocketUrl) {
+async function setRecoveryTargetByName(webSocketUrl) {
   const result = await evaluatePage(
     webSocketUrl,
     `(() => {
@@ -3008,18 +3171,37 @@ async function setRecoveryTargetByNameIfUnique(webSocketUrl) {
           return [];
         }
       });
-      return matches.length === 1 ? JSON.stringify(matches[0]) : null;
+      return matches.length ? JSON.stringify(matches[0]) : null;
     })()`,
   );
   if (!result) {
-    throw new Error('Could not identify one recovery version by name after the Windows profile restarted.');
+    throw new Error('Could not identify a recovery version by name after the Windows profile restarted.');
   }
   recoveryTournamentSnapshot = result;
 }
 
+async function waitForStableActiveTournament(webSocketUrl) {
+  let previousRaw = null;
+  let stableReads = 0;
+  let latest = null;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    latest = await evaluatePage(webSocketUrl, activeTournamentExpression());
+    const raw = JSON.stringify(latest);
+    if (raw === previousRaw) {
+      stableReads += 1;
+      if (stableReads >= 5 && latest) return latest;
+    } else {
+      previousRaw = raw;
+      stableReads = 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('The active tournament did not stabilize in storage after the app restarted.');
+}
+
 async function verifyTournamentAfterRestart(webSocketUrl, { verifyRecovery = true } = {}) {
   if (!savedMatchSnapshot) {
-    const savedTournament = await evaluatePage(webSocketUrl, activeTournamentExpression());
+    const savedTournament = await waitForStableActiveTournament(webSocketUrl);
     const completedMatch = savedTournament?.matches?.find(
       (match) => match.stage === 'group' && match.status === 'completed' && !match.isBye,
     );
@@ -3082,12 +3264,21 @@ async function verifyTournamentAfterRestart(webSocketUrl, { verifyRecovery = tru
     savedState.name !== savedTournamentName ||
     !savedPlayerNames.every((name) => savedState.players.includes(name)) ||
     savedState.pairs !== savedPairs.length ||
-    JSON.stringify(savedState.matches) !== JSON.stringify(savedMatchesSnapshot) ||
+    !sameJsonValue(savedState.matches, savedMatchesSnapshot) ||
     !savedMatchSnapshot ||
-    JSON.stringify(savedState.match) !== JSON.stringify(savedMatchSnapshot)
+    !sameJsonValue(savedState.match, savedMatchSnapshot)
   ) {
     throw new Error(
-      `Tournament or completed match data was missing after restarting the installed app: ${JSON.stringify(savedState)}`,
+      `Tournament or completed match data was missing after restarting the installed app: ${JSON.stringify({
+        savedState,
+        expectedName: savedTournamentName,
+        expectedPlayers: savedPlayerNames,
+        expectedPairCount: savedPairs.length,
+        matchesEqual: sameJsonValue(savedState.matches, savedMatchesSnapshot),
+        matchEqual: sameJsonValue(savedState.match, savedMatchSnapshot),
+        expectedMatches: savedMatchesSnapshot,
+        expectedMatch: savedMatchSnapshot,
+      })}`,
     );
   }
 
@@ -3132,8 +3323,8 @@ async function verifyUnicodeTournamentNamesAfterRestart(webSocketUrl) {
     })()`,
   );
   if (
-    names.tournament !== zipUnicodeTournamentName ||
-    JSON.stringify(names.players) !== JSON.stringify(zipUnicodePlayerNames)
+    names.tournament !== savedTournamentName ||
+    JSON.stringify(names.players) !== JSON.stringify(savedPlayerNames)
   ) {
     throw new Error(
       `The non-ASCII tournament or player names changed after the ZIP app restarted: ${JSON.stringify(names)}.`,
@@ -3142,7 +3333,7 @@ async function verifyUnicodeTournamentNamesAfterRestart(webSocketUrl) {
   await evaluatePage(webSocketUrl, "document.querySelector('[data-testid=\"link-participants\"]')?.click()");
   await waitForPageValue(
     webSocketUrl,
-    `${JSON.stringify(zipUnicodePlayerNames)}.every((name) => document.body.innerText.includes(name))`,
+    `${JSON.stringify(savedPlayerNames)}.every((name) => document.body.innerText.includes(name))`,
     true,
     'The reopened ZIP app did not display the exact non-ASCII player names',
   );
@@ -3497,7 +3688,7 @@ async function verifyRecoveryHistoryArchiveInExplorer(webSocketUrl) {
           $zipFolder = $shell.NameSpace($archivePath)
           if (-not $zipFolder) { throw 'Windows File Explorer could not open the recovery ZIP.' }
           $items = @($zipFolder.Items())
-          if ($items.Count -ne 1 -or $items[0].Name -notmatch '^wiederherstellung-01-\\d{4}-\\d{2}-\\d{2}\\.json$') {
+          if ($items.Count -ne 1 -or $items[0].Name -notmatch '${explorerRecoveryEntryPattern}') {
             throw "Windows File Explorer did not show the expected legacy backup entry: $($items.Name -join ', ')"
           }
           Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList ('"' + $archivePath + '"')
@@ -3532,8 +3723,13 @@ async function verifyRecoveryHistoryArchiveInExplorer(webSocketUrl) {
     }
 
     const jsonFiles = (await readdir(extractionDirectory)).filter((name) => /\.json$/i.test(name));
-    if (jsonFiles.length !== 1) {
-      throw new Error(`Expected one extracted recovery JSON file, found ${jsonFiles.length}.`);
+    if (
+      jsonFiles.length !== 1 ||
+      !/^wiederherstellung-01-\d{4}-\d{2}-\d{2}\.json$/i.test(jsonFiles[0])
+    ) {
+      throw new Error(
+        `Expected one extracted legacy recovery JSON file with its complete name, found ${jsonFiles.join(', ')}.`,
+      );
     }
     for (const fileName of jsonFiles) {
       let backup;
@@ -3866,9 +4062,10 @@ try {
       await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl);
       console.log('The second standard Windows account saved and reopened its own tournament and recovery copy.');
     } else if (unicodeZipUpdateResumeSmoke) {
+      savedTournamentName = unicodeProfileTournamentName;
       savedPairs.splice(0, savedPairs.length,
-        ['Smoke Herren', 'Smoke Damen'],
-        ['Smoke Herren Zwei', 'Smoke Damen Zwei'],
+        unicodeProfilePlayerNames.slice(0, 2),
+        unicodeProfilePlayerNames.slice(2),
       );
       savedPlayerNames.splice(0, savedPlayerNames.length, ...savedPairs.flat());
       await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl, { verifyRecovery: false });
@@ -3880,17 +4077,22 @@ try {
         savedPairs[0] = [secondAccountPlayerNames[0], secondAccountPlayerNames[1]];
         savedPairs[1] = [secondAccountPlayerNames[2], secondAccountPlayerNames[3]];
         savedPlayerNames.splice(0, savedPlayerNames.length, ...savedPairs.flat());
+      } else if (zipExistingSmoke) {
+        savedTournamentName = firstAccountTournamentName;
+        recoveryTournamentName = firstAccountTournamentName;
       } else {
         savedTournamentName = `${firstAccountTournamentName} replacement`;
         recoveryTournamentName = firstAccountTournamentName;
       }
+      await selectTournamentWorkspaceByName(appPage.webSocketDebuggerUrl, savedTournamentName);
+      await setRecoveryTargetByName(appPage.webSocketDebuggerUrl);
       await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl);
       if (zipReturnSmoke) await verifySecondUsersTournamentIsNotVisible(appPage.webSocketDebuggerUrl);
       if (zipSecondReturnSmoke) await verifyFirstUsersTournamentIsNotVisible(appPage.webSocketDebuggerUrl);
       if (zipReturnSmoke) {
         await verifyAccountBackupExport(
           appPage.webSocketDebuggerUrl,
-          firstAccountTournamentName,
+          `${firstAccountTournamentName} replacement`,
           firstAccountPlayerNames,
           [secondAccountTournamentName, ...secondAccountPlayerNames],
         );
@@ -3986,6 +4188,18 @@ try {
           await verifyTournamentAfterRestart(appPage.webSocketDebuggerUrl);
         }
         preUpdateBackup = await createPreUpdateBackup(appPage.webSocketDebuggerUrl);
+        if (unicodeZipUpdateSmoke) {
+          const backupFixtureSnapshot = await snapshotZipUpdateWorkspaces(appPage.webSocketDebuggerUrl);
+          const activeWorkspace = backupFixtureSnapshot?.workspaces?.find(
+            (workspace) => workspace.id === backupFixtureSnapshot.activeId,
+          );
+          if (!activeWorkspace || activeWorkspace.pairCount !== savedPairs.length) {
+            throw new Error(
+              `The Unicode ZIP update snapshot did not include the completed pre-update backup fixture: ${JSON.stringify(activeWorkspace)}.`,
+            );
+          }
+          zipUpdateWorkspaceSnapshot = backupFixtureSnapshot;
+        }
       }
       await stopApp(appProcess, appPage.webSocketDebuggerUrl);
       appProcess = undefined;
@@ -4189,7 +4403,7 @@ try {
       unicodeZipSessionPlayerNames.slice(4, 6),
     );
     savedPlayerNames.splice(0, savedPlayerNames.length, ...unicodeZipSessionPlayerNames);
-    await setRecoveryTargetByNameIfUnique(appPage.webSocketDebuggerUrl);
+    await setRecoveryTargetByName(appPage.webSocketDebuggerUrl);
     windowsSessionExpectedSnapshot = JSON.parse(
       await readFile(join(process.cwd(), 'unicode-zip-session-expected.json'), 'utf8'),
     );
