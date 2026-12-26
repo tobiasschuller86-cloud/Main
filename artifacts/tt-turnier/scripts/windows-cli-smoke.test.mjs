@@ -1523,6 +1523,7 @@ test('a rejected installer update inspects Windows shortcuts and uninstall regis
   assert.match(inspection, /No Start Menu shortcut targets the existing installed executable/);
   assert.match(inspection, /InstallLocation/);
   assert.match(inspection, /UninstallString/);
+  assert.match(inspection, /Similar entries:/);
   assert.match(inspection, /expectedUninstaller/);
   assert.match(inspection, /Get-ChildItem -LiteralPath \$root -Filter "\*\.lnk"/);
   assert.match(inspection, /timeout: 30_000/);
