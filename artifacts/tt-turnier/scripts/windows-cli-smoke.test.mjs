@@ -1529,6 +1529,7 @@ test('a rejected installer update inspects Windows shortcuts and uninstall regis
   assert.match(inspection, /Similar entries:/);
   assert.match(inspection, /expectedUninstaller/);
   assert.match(inspection, /Get-ChildItem -LiteralPath \$root -Filter "\*\.lnk"/);
+  assert.match(source, /Tischtennis-Turnier\(\?:\\s\|\$\).*test\(entryPoints\.Registration\?\.DisplayName/);
   assert.match(inspection, /timeout: 30_000/);
 });
 

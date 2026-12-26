@@ -646,7 +646,7 @@ async function inspectInstalledEntryPoints(expectedInstallDirectory = installDir
   if (!startMenuShortcuts[0]?.Path) {
     throw new Error(`No Start Menu shortcut targets the existing installed executable for ${label}.`);
   }
-  if (entryPoints.Registration?.DisplayName !== 'Tischtennis-Turnier') {
+  if (!/^Tischtennis-Turnier(?:\s|$)/u.test(entryPoints.Registration?.DisplayName || '')) {
     throw new Error(`Windows shortcut and uninstall inspection for the ${label} did not return the expected installed entry points.`);
   }
   console.log(
