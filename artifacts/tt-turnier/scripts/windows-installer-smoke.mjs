@@ -514,8 +514,8 @@ function launchApp() {
       '  Start-Sleep -Milliseconds 250',
       '} while ([DateTime]::UtcNow -lt $deadline)',
       'if (-not $process) { throw "The installed app did not launch from its shortcut with the expected debugging arguments." }',
-      'Write-Output ("TT_TURNIER_APP_PID=" + $process.Id)',
-      'Wait-Process -Id $process.Id',
+      'Write-Output ("TT_TURNIER_APP_PID=" + $process.ProcessId)',
+      'Wait-Process -Id $process.ProcessId',
     ].join('\n');
     const appProcess = spawn(
       'powershell.exe',
