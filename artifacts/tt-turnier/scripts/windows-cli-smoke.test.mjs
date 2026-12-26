@@ -690,6 +690,8 @@ test('the installed-app privacy workflow verifies both account shortcut location
   assert.match(source, /activeShortcutPath = accountStartMenuShortcutPath/);
   assert.match(source, /verifyShortcutPrivacySession\(/);
   assert.match(source, /Start-Process -FilePath \$shortcutPath \| Out-Null/);
+  assert.match(source, /copied installer shortcut has no target/);
+  assert.match(source, /Installer shortcut target \$\(\$link\.TargetPath\)/);
   assert.match(source, /TT_TURNIER_APP_PID=" \+ \$process\.ProcessId/);
   assert.match(source, /Wait-Process -Id \$process\.ProcessId/);
   assert.match(source, /activeShortcutPath = accountDesktopShortcutPath/);
