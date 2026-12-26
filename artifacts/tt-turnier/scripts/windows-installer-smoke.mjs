@@ -1657,7 +1657,7 @@ async function createSmokeTournament(webSocketUrl) {
       `(() => {
         const saved = ${activeTournamentExpression()};
         return saved?.pairs?.length === ${pairIndex + 1}
-          && ${JSON.stringify(savedPlayerNames)}.every((name) => saved?.players?.some((player) => player.name === name));
+          && ${JSON.stringify(savedPairs.slice(0, pairIndex + 1).flat())}.every((name) => saved?.players?.some((player) => player.name === name));
       })()`,
       true,
       `The installed app did not save registered pair ${pairIndex + 1}`,

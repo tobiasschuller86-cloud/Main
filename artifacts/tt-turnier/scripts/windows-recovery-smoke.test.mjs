@@ -1557,6 +1557,14 @@ test('ZIP account return selects its own saved workspace before checking recover
   );
 });
 
+test('Windows pair smoke checks only members of pairs already registered', () => {
+  const tournamentSetup = source.slice(
+    source.indexOf('async function createSmokeTournament('),
+    source.indexOf('async function verifyTournamentAfterRestart(', source.indexOf('async function createSmokeTournament(')),
+  );
+  assert.match(tournamentSetup, /savedPairs\.slice\(0, pairIndex \+ 1\)\.flat\(\)/);
+});
+
 test('Unicode ZIP workspace fixtures clear stale pair-list text before filling pair members', () => {
   const secondaryWorkspaceStart = source.indexOf('async function createUnicodeZipSecondaryWorkspace(');
   const secondaryWorkspaceEnd = source.indexOf('\nasync function ', secondaryWorkspaceStart + 1);
