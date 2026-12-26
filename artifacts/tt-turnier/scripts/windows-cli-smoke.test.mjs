@@ -691,7 +691,7 @@ test('the installed-app privacy workflow verifies both account shortcut location
   assert.match(source, /verifyShortcutPrivacySession\(/);
   assert.match(source, /Start-Process -FilePath \$shortcutPath \| Out-Null/);
   assert.match(source, /Test-Path -LiteralPath \$sources\[\$index\] -PathType Leaf/);
-  assert.match(source, /Join-Path \$\{shortcutPathForPowerShell\(tmpdir\(\)\)\}/);
+  assert.match(source, /Join-Path \$\{shortcutPathForPowerShell\(process\.cwd\(\)\)\}/);
   assert.match(source, /\$link\.TargetPath = \$expectedTarget/);
   assert.match(source, /\$link\.WorkingDirectory = Split-Path -Parent \$expectedTarget/);
   assert.match(source, /Copy-Item -LiteralPath \$temporaryShortcut -Destination \$destination -Force/);

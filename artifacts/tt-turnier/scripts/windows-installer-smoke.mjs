@@ -701,7 +701,7 @@ function prepareAccountShortcuts() {
     '$shell = New-Object -ComObject WScript.Shell',
     'for ($index = 0; $index -lt $destinations.Count; $index++) {',
     '  $destination = $destinations[$index]',
-    `  $temporaryShortcut = Join-Path ${shortcutPathForPowerShell(tmpdir())} ("tt-turnier-smoke-" + $index + ".lnk")`,
+    `  $temporaryShortcut = Join-Path ${shortcutPathForPowerShell(process.cwd())} ("tt-turnier-smoke-" + $index + ".lnk")`,
     '  $directory = Split-Path -Parent $destination',
     '  New-Item -ItemType Directory -Path $directory -Force | Out-Null',
     '  if (-not (Test-Path -LiteralPath $sources[$index] -PathType Leaf)) { throw "Installer shortcut template is missing: $($sources[$index])." }',
