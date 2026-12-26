@@ -1336,6 +1336,29 @@ jobs:
             }
           }
 
+          function Stop-UpdatedZipAppProcesses {
+            $expectedPath = [System.IO.Path]::GetFullPath($env:TT_TURNIER_UPDATED_ZIP_APP_PATH)
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            do {
+              $appProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='Tischtennis-Turnier.exe'" -ErrorAction Stop |
+                Where-Object {
+                  $_.ExecutablePath -and
+                  [System.IO.Path]::GetFullPath($_.ExecutablePath).Equals($expectedPath, [StringComparison]::OrdinalIgnoreCase)
+                })
+              foreach ($app in $appProcesses) {
+                & taskkill.exe /PID $app.ProcessId /T /F | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                  throw "Could not stop ZIP app process $($app.ProcessId) before replacing its executable."
+                }
+              }
+              if ($appProcesses.Count -eq 0) {
+                return
+              }
+              Start-Sleep -Milliseconds 100
+            } while ([DateTime]::UtcNow -lt $deadline)
+            throw "A process still holds the updated ZIP executable after targeted cleanup."
+          }
+
           function Wait-ConcurrentPrivacyPair {
             param(
               [System.Diagnostics.Process]$FirstProcess,
@@ -1682,6 +1705,7 @@ jobs:
               }
               $sourceArchive.Dispose()
             }
+            Stop-UpdatedZipAppProcesses
             [System.IO.Compression.ZipFile]::ExtractToDirectory(
               $failedReplacementZipPath,
               $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY,
@@ -1869,6 +1893,7 @@ jobs:
               Write-Host "Replacing the shared ZIP app after both accounts saved, then verifying both profiles with $($replacementZip.Name)."
               Remove-Item -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Recurse -Force
               New-Item -ItemType Directory -Path $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Force | Out-Null
+              Stop-UpdatedZipAppProcesses
               [System.IO.Compression.ZipFile]::ExtractToDirectory($replacementZip.FullName, $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY)
               $replacementApp = @(Get-ChildItem -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Filter "Tischtennis-Turnier.exe" -File -Recurse)
               if ($replacementApp.Count -ne 1) {
@@ -1918,6 +1943,7 @@ jobs:
             Write-Host "Signing out the second standard user before verifying its tournament after another ZIP replacement."
             Remove-Item -LiteralPath $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Recurse -Force
             New-Item -ItemType Directory -Path $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY -Force | Out-Null
+            Stop-UpdatedZipAppProcesses
             [System.IO.Compression.ZipFile]::ExtractToDirectory($currentZip[0].FullName, $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY)
             & icacls.exe $env:TT_TURNIER_UPDATED_ZIP_DIRECTORY /grant "${identity}:(OI)(CI)M" /T /C
             if ($LASTEXITCODE -ne 0) {

@@ -538,6 +538,19 @@ test('the Windows workflow restores the prior ZIP app after a broken replacement
   assert.match(source, /await verifyTournamentAfterRestart\(appPage\.webSocketDebuggerUrl\)/);
 });
 
+test('the Windows ZIP workflow stops only the matching app before replacing locked files', () => {
+  assert.match(accountSmokeWorkflow, /function Stop-UpdatedZipAppProcesses/);
+  assert.match(accountSmokeWorkflow, /GetFullPath\(\$env:TT_TURNIER_UPDATED_ZIP_APP_PATH\)/);
+  assert.match(
+    accountSmokeWorkflow,
+    /Stop-UpdatedZipAppProcesses\s+\[System\.IO\.Compression\.ZipFile\]::ExtractToDirectory\([\s\S]*?\$failedReplacementZipPath/,
+  );
+  assert.equal(
+    accountSmokeWorkflow.match(/Stop-UpdatedZipAppProcesses\s+\[System\.IO\.Compression\.ZipFile\]::ExtractToDirectory/g)?.length,
+    3,
+  );
+});
+
 test('the Windows workflow saves and verifies both accounts after replacing the shared ZIP files', () => {
   assert.match(accountSmokeWorkflow, /--zip-update .*--standard-user/);
   assert.match(accountSmokeWorkflow, /--zip-isolated .*--standard-user/);
