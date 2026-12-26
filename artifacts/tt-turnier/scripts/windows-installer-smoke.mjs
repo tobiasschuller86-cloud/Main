@@ -612,7 +612,7 @@ async function inspectInstalledEntryPoints(expectedInstallDirectory = installDir
     '$registration = $registrations[0]',
     '$registeredInstall = if ($registration.InstallLocation) { [IO.Path]::GetFullPath($registration.InstallLocation).TrimEnd([char[]]@([char]"\\", [char]"/")) } else { "" }',
     '$expectedInstallPath = [IO.Path]::GetFullPath($expectedInstall).TrimEnd([char[]]@([char]"\\", [char]"/"))',
-    'if (-not $registeredInstall.Equals($expectedInstallPath, [StringComparison]::OrdinalIgnoreCase)) { throw "The Windows uninstall registration points to $registeredInstall, expected $expectedInstallPath." }',
+    'if ($registeredInstall -and -not $registeredInstall.Equals($expectedInstallPath, [StringComparison]::OrdinalIgnoreCase)) { throw "The Windows uninstall registration points to $registeredInstall, expected $expectedInstallPath." }',
     '$uninstallMatch = [regex]::Match([string]$registration.UninstallString, \'^\\s*"(?<path>[^"]+\\.exe)"|^\\s*(?<path>.+?\\.exe)(?:\\s|$)\', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)',
     'if (-not $uninstallMatch.Success -or -not [IO.Path]::GetFullPath($uninstallMatch.Groups["path"].Value).Equals([IO.Path]::GetFullPath($expectedUninstaller), [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $expectedUninstaller -PathType Leaf)) { throw "The Windows uninstall registration does not point to the existing uninstaller." }',
     '[PSCustomObject]@{ DesktopShortcuts = $desktopShortcuts; StartMenuShortcuts = $startMenuShortcuts; Registration = [PSCustomObject]@{ DisplayName = $registration.DisplayName; InstallLocation = $registration.InstallLocation; UninstallString = $registration.UninstallString } } | ConvertTo-Json -Depth 5 -Compress',
